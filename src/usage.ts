@@ -78,12 +78,13 @@ export function formatBytes(n: number): string {
 
 /** An everyday comparison for an amount of data. */
 export function sizeHint(bytes: number): string {
+  // a size comparison, not what the data was: "as much as 111 songs" (a song is about 4 MB)
   const MB = 1024 * 1024;
-  if (bytes < 2 * MB) return "about a few web pages";
-  if (bytes < 60 * MB) return `about ${Math.max(1, Math.round(bytes / (3 * MB)))} photos from a phone`;
-  if (bytes < 600 * MB) return `about ${Math.round(bytes / (4 * MB))} songs`;
+  if (bytes < 2 * MB) return "as much as a few web pages";
+  if (bytes < 60 * MB) return `as much as ${Math.max(1, Math.round(bytes / (3 * MB)))} phone photos`;
+  if (bytes < 600 * MB) return `as much as ${Math.round(bytes / (4 * MB))} songs`;
   const minutes = Math.round(bytes / (50 * MB));
-  return minutes < 120 ? `about ${minutes} minutes of HD video` : `about ${Math.round(minutes / 6) / 10} hours of HD video`;
+  return minutes < 120 ? `as much as ${minutes} minutes of HD video` : `as much as ${Math.round(minutes / 6) / 10} hours of HD video`;
 }
 
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

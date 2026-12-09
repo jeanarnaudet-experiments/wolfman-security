@@ -39,8 +39,8 @@ describe("data usage", () => {
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(250 * MB)).toBe("250 MB");
     expect(formatBytes(3.2 * 1024 * MB)).toBe("3.2 GB");
-    expect(sizeHint(9 * MB)).toBe("about 3 photos from a phone");
-    expect(sizeHint(40 * MB * 50)).toBe("about 40 minutes of HD video");
+    expect(sizeHint(9 * MB)).toBe("as much as 3 phone photos");
+    expect(sizeHint(40 * MB * 50)).toBe("as much as 40 minutes of HD video");
   });
 
   it("points out heavy uploaders", () => {

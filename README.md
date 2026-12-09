@@ -14,7 +14,7 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **Open Doors**: every port a program is waiting on, which program it is, whether only this computer
   or other computers too can reach it, whether the firewall stops them, and what to do about it.
 - **Data Usage**: how much each program received and sent today, in the last 7 and 30 days, with a
-  chart and everyday comparisons ("about 40 songs"). Counts TCP traffic while the app runs; some
+  chart and size comparisons ("as much as 40 songs"). Counts TCP traffic while the app runs; some
   streaming and calls over UDP (QUIC) can't be counted per program by Linux.
 - **Alerts**: a desktop notification when a program uses the network for the first time, or when a
   new door opens to other computers, with what it means and what to do.
