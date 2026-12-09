@@ -45,16 +45,23 @@ pub struct Elevated(Arc<Mutex<Inner>>);
 
 /// None when the helper is installed safely, otherwise a plain explanation.
 pub fn helper_problem() -> Option<String> {
+    installed_safely(HELPER_PATH, "admin helper")
+}
+
+/// None when the root program at `path` is installed safely, otherwise a plain explanation.
+/// It must belong to root and be unchangeable by others, and so must every folder above it:
+/// otherwise a harmful program could put itself there and ask for the password in its place.
+pub fn installed_safely(path: &str, what: &str) -> Option<String> {
     if !Path::new(PKEXEC).exists() {
         return Some("This computer has no pkexec, the standard tool that asks for the admin password.".into());
     }
-    let p = Path::new(HELPER_PATH);
+    let p = Path::new(path);
     let Ok(m) = std::fs::metadata(p) else {
-        return Some("The admin helper isn't installed yet. Run scripts/install-launcher.sh once (it asks for your password) to install it.".into());
+        return Some(format!("The {what} isn't installed yet. Run scripts/install-launcher.sh once (it asks for your password) to install it."));
     };
     let mut dir = p.parent();
     if m.uid() != 0 || m.mode() & 0o022 != 0 {
-        return Some(format!("For your safety the helper at {HELPER_PATH} must belong to the admin (root) and be unchangeable by others. Run scripts/install-launcher.sh again to fix this."));
+        return Some(format!("For your safety the {what} at {path} must belong to the admin (root) and be unchangeable by others. Run scripts/install-launcher.sh again to fix this."));
     }
     while let Some(d) = dir {
         match std::fs::metadata(d) {

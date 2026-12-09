@@ -280,19 +280,6 @@ pub fn facts(admin_firewall: Option<&str>) -> Facts {
 // ---------------------------------------------------------------------------------------------
 // Fixes (each one only after the user said yes in the app)
 
-pub fn enable_firewall() -> Result<(), String> {
-    let out = Command::new("/usr/bin/pkexec")
-        .args(["/usr/sbin/ufw", "--force", "enable"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Couldn't ask for the admin password: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(()),
-        Some(126) | Some(127) => Err("No password was given, so nothing was changed.".into()),
-        _ => Err(format!("The firewall didn't start: {}", String::from_utf8_lossy(&out.stderr).trim())),
-    }
-}
-
 pub fn open_updater() -> Result<(), String> {
     for prog in ["mintupdate", "update-manager", "gnome-software"] {
         if Command::new(prog).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {

@@ -6,8 +6,9 @@ import "./styles.css";
 
 import { initAccent } from "./accent";
 import { alertDetail, alertLevel, alertLine, alertTitle } from "./alerts";
-import { api, type Alert, type Facts, type NetView, type UsageView } from "./api";
-import { buildChecks, type ActionId, type Check } from "./checks";
+import { api, type Alert, type BlockView, type Facts, type NetView, type UsageView } from "./api";
+import { buildChecks, type Check } from "./checks";
+import { blockAction, doorActions, unblockAction, type Action } from "./fixes";
 import { confirmDialog, esc, infoDialog, toast } from "./dialogs";
 import { icons } from "./icons";
 import { LEVEL_RANK, connections, doors, programInfo, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
@@ -32,6 +33,9 @@ const state = {
   usage: null as UsageView | null,
   alerts: [] as Alert[],
   range: "today" as Range,
+  blocked: { programs: [], problem: null } as BlockView,
+  /** A fix is running (waiting for the password or the change): its buttons are disabled. */
+  busy: false,
 };
 
 /** Connections seen recently: kept for two minutes after they end, so short ones don't slip by. */
@@ -442,6 +446,22 @@ function emptyDetail(text: string) {
   return `<div class="detail-empty"><div class="de-icon">${icons.shieldBig}</div><div>${esc(text)}</div></div>`;
 }
 
+/** Buttons for the detail pane's actions; the click handler finds them again by number. */
+let shownActions: Action[] = [];
+
+function actionButtons(actions: Action[] | undefined): string {
+  if (!actions?.length) return "";
+  const btns = actions.map((a) => {
+    const n = shownActions.push(a) - 1;
+    const dots = a.id === "fix" || a.id === "show-everything" ? "…" : "";
+    const cls = a.id === "fix" && a.secondary ? "btn" : "btn btn-accent";
+    return `<button class="${cls}" data-act="${n}"${state.busy ? " disabled" : ""}>${esc(a.label)}${dots}</button>`;
+  });
+  return `<div class="dt-actions">${btns.join("")}</div>`;
+}
+
+const blockedExe = (exe: string | null) => !!exe && state.blocked.programs.some((b) => b.exe === exe);
+
 function connAdvice(c: Conn): string | null {
   if (c.dir === "in" && c.scope === "internet")
     return "Someone outside your home is connected to this computer. If you didn't set this up yourself, switch on the firewall (see Checkup) and turn this program off.";
@@ -473,10 +493,13 @@ function renderConnDetail(g: AppGroup): string {
     g.user ? `<div class="kv"><span>Runs as</span><b>${esc(g.user === state.net?.my_user ? `you (${g.user})` : g.user)}</b></div>` : "",
     g.pid ? `<div class="kv"><span>Process number</span><b>${g.pid}</b></div>` : "",
   ].join("");
-  return `<div class="dt-head"><h1>${esc(g.program.name)}</h1>${pill(g.live ? g.level : "ok")}</div>
+  const blocked = blockedExe(g.exe);
+  return `<div class="dt-head"><h1>${esc(g.program.name)}</h1>${blocked ? pill("info", "Blocked") : pill(g.live ? g.level : "ok")}</div>
     <p class="lead">${esc(`${g.program.visible ? g.program.name + " is " : "This is "}${g.program.what}`)}</p>
     ${facts ? `<div class="kv-box">${facts}</div>` : ""}
-    ${!g.program.visible ? `<div class="dt-actions"><button class="btn btn-accent" data-action="show-everything">Show Everything…</button></div>` : ""}
+    ${!g.program.visible ? actionButtons([{ id: "show-everything", label: "Show Everything" }]) : ""}
+    ${blocked ? `<div class="cn-card lv-info" style="margin-top:10px"><div class="cn-body"><div class="cn-text">You blocked ${esc(g.program.name)} from the network. It can only talk to other programs on this computer.</div></div></div>` : ""}
+    ${g.exe && g.program.visible ? actionButtons([blocked ? unblockAction(g.exe, g.program.name) : blockAction(g.exe, g.program.name)]) : ""}
     <h3>${liveConns.length ? `Talking now (${liveConns.length})` : "Not talking right now"}</h3>
     ${liveConns.map(card).join("") || `<div class="dt-muted">This program has no open connections at the moment.</div>`}
     ${ended.length ? `<h3>Finished in the last two minutes (${ended.length})</h3>${ended.map(card).join("")}` : ""}
@@ -511,6 +534,7 @@ function renderDoorDetail(d: Door): string {
     <h3>Which program?</h3><div class="kv-box">${programs || `<div class="dt-muted">Unknown.</div>`}</div>
     <h3>Who can knock?</h3><p>${esc(reach)}</p>
     <h3>What should I do?</h3><p>${esc(todo)}</p>
+    ${state.net ? actionButtons(doorActions(d, state.net.firewall)) : ""}
     <div class="dt-help"><b>What's a door (port)?</b> Programs that want other programs to contact them open a numbered door, called a port, and wait there. A door that only this computer can use is harmless. A door other computers can reach is only as safe as the program behind it.</div>`;
 }
 
@@ -519,7 +543,7 @@ function renderCheckDetail(c: Check): string {
   const cmds = c.commands?.length
     ? `<h3>Or in a terminal</h3>${c.commands.map((cmd) => `<div class="cmd"><code>${esc(cmd)}</code><button class="tb-btn" data-copy="${esc(cmd)}" title="Copy">${icons.copy}</button></div>`).join("")}`
     : "";
-  const action = c.action ? `<div class="dt-actions"><button class="btn btn-accent" data-action="${c.action.id}">${esc(c.action.label)}${c.action.id === "show-everything" ? "…" : ""}</button></div>` : "";
+  const action = actionButtons(c.actions);
   return `<div class="dt-head"><h1>${esc(c.title)}</h1>${pill(c.level)}</div>
     <p class="lead">${esc(c.summary)}</p>
     <h3>What this means</h3><p>${esc(c.meaning)}</p>
@@ -548,6 +572,7 @@ function renderDetail() {
   // don't pull text away from under someone selecting or copying it
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && detailEl.contains(sel.anchorNode)) return;
+  shownActions = [];
   let html: string;
   if (state.screen === "usage") {
     const p = usagePrograms().find((x) => x.key === state.selected.usage);
@@ -611,8 +636,9 @@ async function poll() {
   window.clearTimeout(pollTimer);
   if (!state.paused && document.visibilityState === "visible") {
     try {
-      const [net, usage, alerts] = await Promise.all([api.network(prefs.lookupNames), api.usage(30), api.alerts()]);
+      const [net, usage, alerts, blocked] = await Promise.all([api.network(prefs.lookupNames), api.usage(30), api.alerts(), api.blocked()]);
       state.net = net;
+      state.blocked = blocked;
       state.usage = usage;
       state.alerts = alerts;
       state.error = null;
@@ -653,9 +679,10 @@ async function showEverything() {
   }
 }
 
-async function runAction(id: ActionId) {
-  if (id === "show-everything") return showEverything();
-  if (id === "open-updater") {
+async function runAction(a: Action) {
+  if (state.busy) return;
+  if (a.id === "show-everything") return showEverything();
+  if (a.id === "open-updater") {
     try {
       await api.openUpdater();
       toast("Opening the Update Manager…");
@@ -664,18 +691,38 @@ async function runAction(id: ActionId) {
     }
     return;
   }
-  if (id === "enable-firewall") {
-    const c = currentChecks().find((x) => x.action?.id === id);
-    const ok = await confirmDialog("Turn on the firewall?", c?.action?.confirm ?? "", "Turn On");
-    if (!ok) return;
+  if (a.id === "screen-lock") {
     try {
-      await api.enableFirewall();
-      toast("The firewall is on.", true);
+      await api.screenLockOn();
+      toast("The screen now locks when the computer goes to sleep.", true);
     } catch (e) {
-      infoDialog("The firewall wasn't turned on", String(e));
+      infoDialog("The screen lock wasn't turned on", String(e));
     }
-    await Promise.all([loadFacts(), poll()]);
+    await loadFacts();
+    return;
   }
+  if (a.id !== "fix") return;
+  // a change to the system: explain, ask, then the password prompt
+  if (a.args[0] === "block") {
+    const why = (await api.blockRefusal(a.args[1])) ?? state.blocked.problem;
+    if (why) return infoDialog("This program can't be blocked", why);
+  }
+  if (!(await confirmDialog(a.title, a.confirm, a.button))) return;
+  state.busy = true;
+  render();
+  try {
+    const msg = await api.applyFix(a.args);
+    toast(msg || "Done.", true);
+  } catch (e) {
+    infoDialog("Nothing was changed", String(e));
+  }
+  state.busy = false;
+  await Promise.all([loadFacts(), poll()]);
+}
+
+/** Lets a program back on the network (from Settings). */
+function unblockProgram(exe: string, name: string) {
+  return runAction(unblockAction(exe, name));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -770,11 +817,14 @@ detailEl.addEventListener("click", async (e) => {
   if (b.dataset.copy) {
     await navigator.clipboard.writeText(b.dataset.copy).catch(() => {});
     toast("Copied. Paste it in a terminal with Ctrl+Shift+V.", true);
-  } else if (b.dataset.action) void runAction(b.dataset.action as ActionId);
+  } else if (b.dataset.act) {
+    const a = shownActions[Number(b.dataset.act)];
+    if (a) void runAction(a);
+  }
 });
 
 $("btn-theme").addEventListener("click", () => toggleTheme());
-const settings = () => openSettings(prefs, () => void poll());
+const settings = () => openSettings(prefs, () => void poll(), unblockProgram);
 $("btn-settings").addEventListener("click", settings);
 
 document.addEventListener("keydown", (e) => {

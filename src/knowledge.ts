@@ -420,6 +420,8 @@ export interface Door {
   /** Whether the firewall keeps other computers out: "blocked", "allowed" or "unknown". */
   firewall: "blocked" | "allowed" | "off" | "unknown";
   programs: ProgramInfo[];
+  /** The process names behind it, as Linux shows them (for the fixes). */
+  processes: string[];
   service: PortEntry | null;
   /** A short-lived reply channel a program opened, not a real service. */
   temporary: boolean;
@@ -488,7 +490,8 @@ export function doors(sockets: Sock[], fw: Firewall): Door[] {
         : firewall === "off" ? "Other computers can reach it: your firewall is off."
         : "Other computers may be able to reach it.";
     }
-    out.push({ key, proto: d.proto, port: d.port, reach: d.reach, firewall, programs, service, temporary, level, headline: `${what}: ${headline}` });
+    const processes = [...new Set(d.socks.map((s) => s.process).filter((p): p is string => !!p))];
+    out.push({ key, proto: d.proto, port: d.port, reach: d.reach, firewall, programs, processes, service, temporary, level, headline: `${what}: ${headline}` });
   }
   out.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || Number(b.reach === "network") - Number(a.reach === "network") || a.port - b.port);
   return out;

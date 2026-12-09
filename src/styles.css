@@ -753,7 +753,7 @@ input { font: inherit; color: inherit; }
 .detail p { margin: 0 0 10px; font-size: 14px; }
 .dt-muted { color: var(--text-3); }
 .dt-muted.small { font-size: 12.5px; margin: 2px 0 8px; }
-.dt-actions { display: flex; gap: 8px; margin: 16px 0 6px; }
+.dt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px; }
 .dt-actions .btn { height: 32px; padding: 0 16px; }
 .dt-help {
   margin-top: 30px;
@@ -849,3 +849,9 @@ input { font: inherit; color: inherit; }
 .st-actions .btn-danger { margin-left: auto; }
 .us-summary .ch-val { font-size: 12px; }
 .us-summary .ch-day { font-size: 12.5px; }
+
+/* Fixes and blocked programs */
+.st-blocked .st-brow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.st-blocked .st-brow:last-child { border-bottom: none; }
+.st-blocked .st-brow .st-hint { margin: 2px 0 0; word-break: break-all; }
+.st-hint.warn { color: var(--warn); }

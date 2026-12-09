@@ -16,7 +16,8 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **Alerts**: a desktop notification when a program uses the network for the first time, or when a
   new door opens to other computers, with what it means and what to do.
 - **Checkup**: firewall, updates, automatic updates, remote login (SSH), risky open doors, automatic
-  login, screen lock and disk encryption, each with what it means and how to fix it.
+  login, screen lock and disk encryption, each with what it means and how to fix it, and a button that
+  fixes it where that's safe (see below).
 
 ## In the background
 
@@ -34,7 +35,25 @@ exits as soon as the app closes the pipe to it.
 The helper must live at `/usr/local/libexec/wolfman-security/` and belong to root. The app refuses to use
 it otherwise, so no other program can swap it and ask for your password in its name.
 
-Fixes that change the system (for now only "Turn On Firewall") always explain what they do and ask first.
+## One-click fixes
+
+Buttons in the Checkup and on Open Doors: turn on the firewall, turn on automatic updates, turn off remote
+login or allow only key logins, close a door in the firewall, turn off a known sharing service (Samba,
+remote desktop, web servers…), turn on the screen lock. Each one explains what it changes and asks first.
+System changes then run `wolfman-security-fix` (`src-tauri/src/bin/fix.rs`) with your password: it only
+knows that short list of changes, checks every detail, and accepts no program names or commands.
+
+## Blocking a program
+
+**Block Internet…** on a program in Connections keeps it off the internet and the home network, also after
+restarts; it can still talk to programs on the same computer. Settings lists blocked programs to allow
+them again. The list is `/etc/wolfman-security/blocked.json` (only root can change it).
+
+A small root service, `wolfman-security-guard` (`src-tauri/src/bin/guard.rs`), puts every process of a
+blocked program into the control group `/sys/fs/cgroup/wolfman-blocked` as it starts, ends the connections
+it already had, and keeps an nftables rule (`table inet wolfman_security`) that refuses new connections from
+that group. Runners for many programs (python, java, node, wine, flatpak…) and system parts the computer
+needs to stay online and updated can't be blocked. Stopping the service lifts all blocks.
 
 ## Install
 
@@ -43,7 +62,8 @@ scripts/install-launcher.sh
 ```
 
 Builds the release version, puts the app in `~/.local/bin` with a menu entry, and installs the admin
-helper plus its password-prompt description (this step asks for your password via sudo).
+helper, the fix helper, the blocking service (`wolfman-security-guard.service`) and the password-prompt
+descriptions (this step asks for your password via sudo).
 `--no-build` installs what is already built; `--uninstall` removes everything.
 
 ## Develop

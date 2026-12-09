@@ -99,6 +99,20 @@ export interface Alert {
   seen: boolean;
 }
 
+export interface BlockedProgram {
+  exe: string;
+  name: string;
+  since: number;
+}
+
+export interface BlockView {
+  programs: BlockedProgram[];
+  /** Why blocking can't work right now, if it can't. */
+  problem: string | null;
+}
+
+let demoBlocked: BlockedProgram[] = [];
+
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
 let demoAdmin: AdminStatus = { state: "off", message: null, helper_problem: null };
@@ -118,7 +132,16 @@ export const api = {
     demoAdmin = { state: "off", message: null, helper_problem: null };
     return Promise.resolve(demoAdmin);
   },
-  enableFirewall: (): Promise<void> => (isTauri ? invoke("fix_enable_firewall") : Promise.resolve()),
+  /** Runs one change of the fix helper (asks for the admin password); resolves to its message. */
+  applyFix: (args: string[]): Promise<string> => {
+    if (isTauri) return invoke("apply_fix", { args });
+    if (args[0] === "block") demoBlocked.push({ exe: args[1], name: args[2], since: Date.now() });
+    if (args[0] === "unblock") demoBlocked = demoBlocked.filter((b) => b.exe !== args[1]);
+    return Promise.resolve("Done (demo).");
+  },
+  screenLockOn: (): Promise<void> => (isTauri ? invoke("screen_lock_on") : Promise.resolve()),
+  blocked: (): Promise<BlockView> => (isTauri ? invoke("blocked") : Promise.resolve({ programs: demoBlocked, problem: null })),
+  blockRefusal: (exe: string): Promise<string | null> => (isTauri ? invoke("block_refusal", { exe }) : Promise.resolve(null)),
   openUpdater: (): Promise<void> => (isTauri ? invoke("open_updater") : Promise.resolve()),
   usage: (days: number): Promise<UsageView> => (isTauri ? invoke("usage", { days }) : Promise.resolve(demoUsage(days))),
   alerts: (): Promise<Alert[]> => (isTauri ? invoke("alerts") : Promise.resolve(demoAlerts())),

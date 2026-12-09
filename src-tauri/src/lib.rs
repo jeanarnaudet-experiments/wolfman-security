@@ -1,4 +1,6 @@
+pub mod blocklist;
 pub mod elevated;
+pub mod fixes;
 pub mod monitor;
 pub mod names;
 pub mod scan;
@@ -175,9 +177,25 @@ fn admin_stop(state: State<'_, AppState>) -> elevated::Status {
     state.elevated.status()
 }
 
+/// Runs one change of the fix helper (after the user said yes in the app); returns its message.
 #[tauri::command]
-async fn fix_enable_firewall() -> Result<(), String> {
-    system::enable_firewall()
+async fn apply_fix(args: Vec<String>) -> Result<String, String> {
+    fixes::run_fix(&args)
+}
+
+#[tauri::command]
+async fn screen_lock_on() -> Result<(), String> {
+    fixes::screen_lock_on()
+}
+
+#[tauri::command]
+async fn blocked() -> fixes::BlockView {
+    fixes::blocked()
+}
+
+#[tauri::command]
+fn block_refusal(exe: String) -> Option<String> {
+    fixes::block_refusal(&exe)
 }
 
 #[tauri::command]
@@ -352,7 +370,10 @@ pub fn run() {
             admin_status,
             admin_start,
             admin_stop,
-            fix_enable_firewall,
+            apply_fix,
+            screen_lock_on,
+            blocked,
+            block_refusal,
             open_updater,
             get_pref,
             set_pref,

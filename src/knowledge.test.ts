@@ -115,7 +115,9 @@ describe("checkup", () => {
     const c = buildChecks(facts, doors([ssh], fwOff), false);
     const by = Object.fromEntries(c.map((x) => [x.id, x]));
     expect(by.firewall.level).toBe("bad");
-    expect(by.firewall.action?.id).toBe("enable-firewall");
+    expect(by.firewall.actions?.[0]).toMatchObject({ id: "fix", args: ["firewall-on"] });
+    expect(by["auto-updates"].actions?.[0]).toMatchObject({ args: ["auto-updates-on"] });
+    expect(by.ssh.actions?.map((a) => (a.id === "fix" ? a.args[0] : a.id))).toEqual(["ssh-off", "ssh-no-passwords"]);
     expect(by.updates.level).toBe("bad");
     expect(by.updates.summary).toContain("1 security fix is waiting");
     expect(by["auto-updates"].level).toBe("warn");

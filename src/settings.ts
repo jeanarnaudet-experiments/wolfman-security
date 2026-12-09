@@ -2,7 +2,7 @@
 
 import { api, isTauri } from "./api";
 import { PRESETS, currentAccent, hexToRgb, hsvToRgb, normalizeHex, rgbToHex, rgbToHsv, setAccent } from "./accent";
-import { openDialog, type Dialog } from "./dialogs";
+import { esc, openDialog, type Dialog } from "./dialogs";
 import { icons } from "./icons";
 import { setThemeChoice, themeChoice, type ThemeChoice } from "./theme";
 
@@ -28,7 +28,7 @@ function savePrefs(p: Prefs) {
 
 let open: Dialog | null = null;
 
-export function openSettings(prefs: Prefs, onChange: () => void) {
+export function openSettings(prefs: Prefs, onChange: () => void, onUnblock: (exe: string, name: string) => Promise<void>) {
   if (open) return;
   const t = themeChoice();
   open = openDialog(
@@ -68,6 +68,11 @@ export function openSettings(prefs: Prefs, onChange: () => void) {
        <label class="st-check"><input type="checkbox" data-pref="alerts_programs" /> Tell me when a program uses the network for the first time</label>
        <label class="st-check"><input type="checkbox" data-pref="alerts_doors" /> Tell me when a new door opens to other computers</label>
        <div class="st-hint">Alerts appear as desktop notifications and in the Alerts list. Programs and doors that were already there when Wolfman Security first ran are treated as known.</div>
+     </section>
+     <section class="st-section">
+       <h3>Blocked Programs</h3>
+       <div id="st-blocked" class="st-blocked"></div>
+       <div class="st-hint">To block a program, open it on the Connections screen and click "Block Internet". Blocked programs can still talk to other programs on this computer.</div>
      </section>
      <section class="st-section">
        <h3>In the Background</h3>
@@ -113,6 +118,29 @@ export function openSettings(prefs: Prefs, onChange: () => void) {
   void api.autostartEnabled().then((on) => (auto.checked = on));
   auto.addEventListener("change", () => void api.setAutostart(auto.checked).catch(() => (auto.checked = !auto.checked)));
   body.querySelector("#st-quit")?.addEventListener("click", () => void api.quit());
+  const blockedEl = body.querySelector<HTMLElement>("#st-blocked")!;
+  const showBlocked = async () => {
+    const v = await api.blocked().catch(() => null);
+    if (!v) return;
+    blockedEl.innerHTML =
+      (v.problem ? `<div class="st-hint warn">${esc(v.problem)}</div>` : "") +
+      (v.programs.length
+        ? v.programs
+            .map(
+              (b, i) =>
+                `<div class="st-brow"><div><b>${esc(b.name)}</b><div class="st-hint">${esc(b.exe)} · since ${esc(new Date(b.since).toLocaleDateString())}</div></div><button class="btn" data-unblock="${i}">Allow…</button></div>`,
+            )
+            .join("")
+        : `<div class="st-hint" style="margin-top:0">No program is blocked.</div>`);
+    blockedEl.querySelectorAll<HTMLElement>("[data-unblock]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const b = v.programs[Number(btn.dataset.unblock)];
+        await onUnblock(b.exe, b.name);
+        void showBlocked();
+      }),
+    );
+  };
+  void showBlocked();
 }
 
 const CHECK = `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6.3l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;

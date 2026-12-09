@@ -2,9 +2,8 @@
 // and how to fix it, in everyday words.
 
 import type { Facts } from "./api";
+import { AUTO_UPDATES_ON, FIREWALL_ON, SSH_NO_PASSWORDS, SSH_OFF, doorActions, type Action } from "./fixes";
 import type { Door, Level } from "./knowledge";
-
-export type ActionId = "enable-firewall" | "open-updater" | "show-everything";
 
 export interface Check {
   id: string;
@@ -18,7 +17,8 @@ export interface Check {
   steps: string[];
   /** Commands for people who like the terminal. */
   commands?: string[];
-  action?: { id: ActionId; label: string; confirm?: string };
+  /** Buttons that fix it (each asks first). */
+  actions?: Action[];
 }
 
 export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Check[] {
@@ -48,11 +48,7 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
         "Or open \"Firewall Configuration\" from the menu and switch Status on.",
       ],
       commands: ["sudo ufw enable"],
-      action: {
-        id: "enable-firewall",
-        label: "Turn On Firewall",
-        confirm: "This switches on the firewall (ufw) and keeps it on after restarts. Other computers will no longer be able to connect to this one, for example to log in remotely or use a shared printer, unless you allow it later. Your own internet use doesn't change.",
-      },
+      actions: [FIREWALL_ON],
     });
   } else if (fw.enabled === null) {
     checks.push({
@@ -62,7 +58,7 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       summary: "Couldn't tell whether the firewall is on.",
       meaning: "Wolfman Security couldn't read the firewall's settings. Click \"Show everything\" so it can ask the firewall directly.",
       steps: [],
-      action: { id: "show-everything", label: "Show Everything" },
+      actions: [{ id: "show-everything", label: "Show Everything" }],
     });
   } else if ((fw.default_incoming ?? "").toUpperCase() === "ACCEPT") {
     checks.push({
@@ -95,7 +91,7 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       summary: "Couldn't check for updates.",
       meaning: "Wolfman Security couldn't read the list of available updates.",
       steps: ["Open the Update Manager to check by hand."],
-      action: f.updater ? { id: "open-updater", label: "Open Update Manager" } : undefined,
+      actions: f.updater ? [{ id: "open-updater", label: "Open Update Manager" }] : undefined,
     });
   } else if (u.total > 0) {
     checks.push({
@@ -110,7 +106,7 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
         "Updates fix mistakes in programs, and security updates fix mistakes that attackers can use to get into a computer. Installing them is the single most useful thing you can do. The list was last refreshed by the Update Manager, so it may be a little out of date.",
       steps: ["Click \"Open Update Manager\".", "Click \"Install Updates\" and type your password.", "Restart the computer if it asks you to."],
       commands: ["sudo apt update && sudo apt upgrade"],
-      action: f.updater ? { id: "open-updater", label: "Open Update Manager" } : undefined,
+      actions: f.updater ? [{ id: "open-updater", label: "Open Update Manager" }] : undefined,
     });
   } else {
     checks.push({ id: "updates", level: "ok", title: "Updates", summary: "Everything is up to date.", meaning: "No updates are waiting. Good.", steps: [] });
@@ -126,10 +122,10 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       meaning: "Security fixes help only once they're installed. Letting the computer install them by itself means you're protected even when you forget.",
       steps:
         f.updater === "mintupdate"
-          ? ["Open the Update Manager.", "Choose Edit → Preferences → Automation.", "Switch on \"Apply updates automatically\" and type your password."]
-          : ["Open your update program's settings and turn on automatic security updates."],
-      commands: f.updater === "mintupdate" ? undefined : ["sudo apt install unattended-upgrades", "sudo dpkg-reconfigure -plow unattended-upgrades"],
-      action: f.updater ? { id: "open-updater", label: "Open Update Manager" } : undefined,
+          ? ["Click \"Turn On Automatic Updates\" below and type your password.", "Or open the Update Manager, choose Edit → Preferences → Automation and switch on \"Apply updates automatically\"."]
+          : ["Click \"Turn On Automatic Updates\" below and type your password.", "Or open your update program's settings and turn on automatic security updates."],
+      commands: f.updater === "mintupdate" ? ["sudo mintupdate-automation upgrade enable"] : ["sudo apt install unattended-upgrades", "sudo dpkg-reconfigure -plow unattended-upgrades"],
+      actions: [AUTO_UPDATES_ON],
     });
   } else if (f.auto_updates) {
     checks.push({ id: "auto-updates", level: "ok", title: "Automatic updates", summary: "Updates are installed automatically.", meaning: "Security fixes are installed even when you forget. Good.", steps: [] });
@@ -175,13 +171,14 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
         (f.ssh.root_login === "yes" ? "It even allows logging in as the admin (root) directly. " : "") +
         "If you never log in to this computer from somewhere else, you don't need it.",
       steps: [
-        "If you don't use it: turn it off with the first command below (type your password when asked).",
-        "If you do use it: set up key login, then switch off password logins (second command, then restart the service).",
+        "If you don't use it: click \"Turn Off Remote Login\" and type your password.",
+        ...(pw === true ? ["If you do use it: set up key login first, then click \"Allow Only Key Logins\"."] : []),
       ],
       commands: [
         "sudo systemctl disable --now ssh",
-        "echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/50-no-passwords.conf && sudo systemctl restart ssh",
+        ...(pw === true ? ["echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/01-no-passwords.conf && sudo systemctl restart ssh"] : []),
       ],
+      actions: level === "ok" ? undefined : pw === true ? [SSH_OFF, SSH_NO_PASSWORDS] : [SSH_OFF],
     });
   }
 
@@ -194,7 +191,11 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       title: "Open doors",
       summary: `${risky.length} ${risky.length === 1 ? "program accepts" : "programs accept"} connections from other computers.`,
       meaning: `These programs are listening for other computers: ${risky.map((d) => `${d.service?.name ?? d.programs[0]?.name ?? "port " + d.port} (port ${d.port})`).join(", ")}. Each one is a door an attacker could try. See the Open doors screen for what each one is.`,
-      steps: ["Switch on the firewall (see above) so only doors you allow are reachable.", "Stop or uninstall programs you don't use."],
+      steps: [
+        fw.enabled === false ? "Switch on the firewall (see above) so only doors you allow are reachable." : "Open each one on the Open Doors screen: it has buttons to close the door or turn off the program behind it.",
+        "Stop or uninstall programs you don't use.",
+      ],
+      actions: risky.length === 1 ? doorActions(risky[0], fw) : undefined,
     });
   } else {
     checks.push({
@@ -225,8 +226,9 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       title: "Screen lock",
       summary: "The screen doesn't lock when you step away.",
       meaning: "If you leave the computer, anyone can sit down and use your account.",
-      steps: ["Open the menu → Screensaver.", "Switch on \"Lock the computer when put to sleep\" and pick a delay, for example 5 minutes."],
+      steps: ["Click \"Turn On Screen Lock\" below (no password needed).", "To choose after how long it locks, open the menu → Screensaver."],
       commands: ["gsettings set org.cinnamon.desktop.screensaver lock-enabled true"],
+      actions: [{ id: "screen-lock", label: "Turn On Screen Lock" }],
     });
   } else if (f.screen_lock === true) {
     checks.push({ id: "screen-lock", level: "ok", title: "Screen lock", summary: "The screen locks when you step away.", meaning: "Nobody can use your account while you're away. Good.", steps: [] });
@@ -251,7 +253,7 @@ export function buildChecks(f: Facts, doors: Door[], completeView: boolean): Che
       summary: "Some system programs are hidden from this view.",
       meaning: "Linux only shows a normal user their own programs. System programs (owned by the admin account) show up as \"hidden\". Click \"Show everything\" and type your password to see them all. Wolfman Security only reads; it changes nothing.",
       steps: [],
-      action: { id: "show-everything", label: "Show Everything" },
+      actions: [{ id: "show-everything", label: "Show Everything" }],
     });
   }
 

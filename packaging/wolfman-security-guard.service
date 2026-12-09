@@ -1,0 +1,21 @@
+# Keeps the programs blocked in Wolfman Security off the network (see src-tauri/src/bin/guard.rs).
+[Unit]
+Description=Wolfman Security: keep blocked programs offline
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+ExecStart=/usr/local/libexec/wolfman-security/wolfman-security-guard
+# stopping the guard (or uninstalling) lets everything back on the network
+ExecStopPost=-/usr/sbin/nft delete table inet wolfman_security
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=read-only
+ProtectSystem=full
+PrivateTmp=yes
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
