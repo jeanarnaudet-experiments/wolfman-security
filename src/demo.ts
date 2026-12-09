@@ -1,0 +1,75 @@
+// Example data for working on the screens in a plain browser (npm run dev), without the desktop app.
+
+import type { AdminStatus, Facts, NetView, Sock } from "./api";
+
+function sock(p: Partial<Sock>): Sock {
+  return {
+    proto: "tcp", state: "established", local_ip: "192.168.1.20", local_port: 40000 + Math.floor(Math.random() * 20000),
+    remote_ip: "0.0.0.0", remote_port: 0, local_scope: "lan", remote_scope: "internet", remote_host: null,
+    uid: 1000, user: "you", pid: 4242, process: null, exe: null, cmdline: null, app_name: null, ...p,
+  };
+}
+
+const ff = { process: "firefox-bin", exe: "/usr/lib/firefox/firefox-bin", pid: 2101 };
+const sp = { process: "spotify", exe: "/usr/share/spotify/spotify", pid: 3302 };
+
+const userSockets: Sock[] = [
+  sock({ ...ff, local_port: 41010, remote_ip: "142.250.74.14", remote_port: 443, remote_host: "fra16s52-in-f14.1e100.net" }),
+  sock({ ...ff, local_port: 41012, remote_ip: "151.101.1.69", remote_port: 443 }),
+  sock({ ...ff, local_port: 41013, remote_ip: "93.184.215.14", remote_port: 80, remote_host: "example.org" }),
+  sock({ ...ff, proto: "udp", local_port: 50555, remote_ip: "142.250.74.14", remote_port: 443, remote_host: "fra16s52-in-f14.1e100.net" }),
+  sock({ ...sp, local_port: 42020, remote_ip: "35.186.224.25", remote_port: 4070 }),
+  sock({ process: "thunderbird", exe: "/usr/lib/thunderbird/thunderbird", pid: 4100, local_port: 43001, remote_ip: "40.99.10.2", remote_port: 993, remote_host: "outlook.office365.com" }),
+  sock({ process: "node", exe: "/usr/bin/node", cmdline: "node /home/you/site/server.js", pid: 5100, state: "listen", local_ip: "0.0.0.0", local_port: 3000, local_scope: "any", remote_scope: "none" }),
+  sock({ process: "warpinator", exe: "/usr/bin/python3", pid: 5200, state: "listen", local_ip: "0.0.0.0", local_port: 42000, local_scope: "any", remote_scope: "none" }),
+  sock({ process: "warpinator", exe: "/usr/bin/python3", pid: 5200, local_port: 42000, remote_ip: "192.168.1.31", remote_port: 51000, remote_scope: "lan", remote_host: "phone.lan" }),
+  sock({ process: "code", exe: "/usr/share/code/code", pid: 6100, state: "listen", local_ip: "127.0.0.1", local_port: 45123, local_scope: "loopback", remote_scope: "none" }),
+];
+
+const systemSockets: Sock[] = ([
+  sock({ uid: 0, user: "root", state: "listen", local_ip: "0.0.0.0", local_port: 22, local_scope: "any", remote_scope: "none" }),
+  sock({ uid: 0, user: "root", state: "listen", local_ip: "127.0.0.1", local_port: 631, local_scope: "loopback", remote_scope: "none" }),
+  sock({ uid: 108, user: "avahi", proto: "udp", state: "listen", local_ip: "0.0.0.0", local_port: 5353, local_scope: "any", remote_scope: "none" }),
+  sock({ uid: 0, user: "root", local_port: 44100, remote_ip: "185.125.190.36", remote_port: 80, remote_host: "packages.linuxmint.com" }),
+  sock({ uid: 0, user: "root", local_port: 44101, remote_ip: "203.0.113.50", remote_port: 22, local_ip: "192.168.1.20" }),
+] as Sock[]).map((s) => ({ ...s, pid: null }));
+
+const owners: Record<string, Partial<Sock>> = {
+  "22": { process: "sshd", exe: "/usr/sbin/sshd", pid: 800 },
+  "631": { process: "cupsd", exe: "/usr/sbin/cupsd", pid: 801 },
+  "5353": { process: "avahi-daemon", exe: "/usr/sbin/avahi-daemon", pid: 802 },
+  "44100": { process: "http", exe: "/usr/lib/apt/methods/http", pid: 803 },
+  "44101": { process: "sshd", exe: "/usr/sbin/sshd", pid: 804 },
+};
+
+export function demoNet(admin: AdminStatus): NetView {
+  const on = admin.state === "on";
+  const sys = systemSockets.map((s) => (on ? { ...s, ...owners[String(s.local_port)] } : s));
+  // incoming SSH from the internet: make it an incoming connection on port 22
+  const incoming = sys[4];
+  incoming.local_port = 22;
+  return {
+    sockets: [...userSockets, ...sys],
+    complete: on,
+    taken_at: Date.now(),
+    my_uid: 1000,
+    my_user: "you",
+    admin,
+    firewall: { installed: true, enabled: false, default_incoming: "DROP", allowed: on ? [] : null, from_admin: on },
+  };
+}
+
+export function demoFacts(): Facts {
+  return {
+    os_name: "LMDE 7 (Gigi)",
+    firewall: { installed: true, enabled: false, default_incoming: "DROP", allowed: null, from_admin: false },
+    updates: { total: 12, security: 3, names: ["firefox", "openssl", "libc6"] },
+    auto_updates: false,
+    updater: "mintupdate",
+    ssh: { installed: true, password_login: true, root_login: "prohibit-password" },
+    autologin_user: null,
+    screen_lock: false,
+    reboot_required: false,
+    disk_encrypted: false,
+  };
+}

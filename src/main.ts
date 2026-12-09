@@ -1,0 +1,696 @@
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
+import "./styles.css";
+
+import { initAccent } from "./accent";
+import { api, type Facts, type NetView } from "./api";
+import { buildChecks, type ActionId, type Check } from "./checks";
+import { confirmDialog, esc, infoDialog, toast } from "./dialogs";
+import { icons } from "./icons";
+import { LEVEL_RANK, connections, doors, programInfo, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
+import { loadPrefs, openSettings } from "./settings";
+import { currentTheme, initTheme, toggleTheme } from "./theme";
+
+type Screen = "connections" | "doors" | "checkup";
+
+const prefs = loadPrefs();
+const state = {
+  screen: "connections" as Screen,
+  selected: { connections: null, doors: null, checkup: null } as Record<Screen, string | null>,
+  filter: "",
+  paused: false,
+  showLocal: false,
+  showTemporary: false,
+  net: null as NetView | null,
+  facts: null as Facts | null,
+  factsLoading: false,
+  error: null as string | null,
+};
+
+/** Connections seen recently: kept for two minutes after they end, so short ones don't slip by. */
+interface Tracked {
+  conn: Conn;
+  first: number;
+  last: number;
+  live: boolean;
+}
+const tracked = new Map<string, Tracked>();
+const KEEP_ENDED_MS = 120_000;
+
+// ---------------------------------------------------------------------------------------------
+// Layout
+
+const app = document.getElementById("app")!;
+app.innerHTML = `
+<div class="app">
+  <aside class="sidebar">
+    <div class="sb-header"><span class="sb-logo">${icons.shield}</span>Wolfman Security</div>
+    <div class="sb-scroll">
+      <div class="sb-label">Your computer</div>
+      <ul class="folder-list" id="nav">
+        <li class="folder-row" data-screen="connections"><span class="f-icon">${icons.connections}</span><span class="f-name">Connections</span><span class="f-dot" id="dot-connections"></span><span class="f-count" id="count-connections"></span></li>
+        <li class="folder-row" data-screen="doors"><span class="f-icon">${icons.doors}</span><span class="f-name">Open Doors</span><span class="f-dot" id="dot-doors"></span><span class="f-count" id="count-doors"></span></li>
+        <li class="folder-row" data-screen="checkup"><span class="f-icon">${icons.checkup}</span><span class="f-name">Checkup</span><span class="f-dot" id="dot-checkup"></span><span class="f-count" id="count-checkup"></span></li>
+      </ul>
+      <div class="admin-card" id="admin-card"></div>
+    </div>
+    <div class="sb-foot">
+      <button class="sb-gear" id="btn-theme" title="Light/Dark"></button>
+      <span class="tb-spacer"></span>
+      <button class="sb-gear" id="btn-settings" title="Settings (Ctrl+,)">${icons.gear}</button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="toolbar">
+      <div class="tb-list">
+        <div class="tb-title"><div class="tb-name" id="tb-name"></div><div class="tb-count" id="tb-count"></div></div>
+      </div>
+      <div class="tb-editor" id="tb-editor"></div>
+    </div>
+    <div class="content">
+      <div class="list-col">
+        <div class="list-search">
+          <span class="ls-icon">${icons.search}</span>
+          <input id="filter" placeholder="Filter" spellcheck="false" autocomplete="off" />
+          <button class="search-clear" id="filter-clear" title="Clear">${icons.clear}</button>
+        </div>
+        <div class="note-list" id="list" tabindex="0"></div>
+        <div class="list-foot" id="list-foot"></div>
+      </div>
+      <div class="detail" id="detail"></div>
+    </div>
+  </main>
+</div>`;
+
+const $ = (id: string) => document.getElementById(id)!;
+const listEl = $("list");
+const detailEl = $("detail");
+
+// ---------------------------------------------------------------------------------------------
+// Little helpers
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+const dot = (l: Level) => `<span class="lv-dot lv-${l}"></span>`;
+const LEVEL_WORD: Record<Level, string> = { ok: "Fine", info: "Good to know", warn: "Worth a look", bad: "Needs attention" };
+const pill = (l: Level, text = LEVEL_WORD[l]) => `<span class="pill lv-${l}">${esc(text)}</span>`;
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function matches(...parts: (string | null | undefined)[]): boolean {
+  const f = state.filter.trim().toLowerCase();
+  return !f || parts.some((p) => p?.toLowerCase().includes(f));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data → view models
+
+interface AppGroup {
+  key: string;
+  program: ProgramInfo;
+  conns: Tracked[];
+  live: number;
+  level: Level;
+  where: "internet" | "lan" | "loopback";
+  owners: string[];
+  exe: string | null;
+  user: string;
+  pid: number | null;
+  lastSeen: number;
+}
+
+function updateTracked(net: NetView) {
+  const now = Date.now();
+  const seen = new Set<string>();
+  for (const c of connections(net.sockets)) {
+    seen.add(c.key);
+    const t = tracked.get(c.key);
+    if (t) {
+      t.conn = c;
+      t.last = now;
+      t.live = true;
+    } else tracked.set(c.key, { conn: c, first: now, last: now, live: true });
+  }
+  for (const [k, t] of tracked) {
+    if (!seen.has(k)) {
+      t.live = false;
+      if (now - t.last > KEEP_ENDED_MS) tracked.delete(k);
+    }
+  }
+}
+
+function appGroups(): AppGroup[] {
+  const sockByKey = new Map<string, { exe: string | null; user: string; pid: number | null }>();
+  for (const s of state.net?.sockets ?? []) {
+    const p = programInfo(s).key;
+    if (!sockByKey.has(p)) sockByKey.set(p, { exe: s.exe, user: s.user, pid: s.pid });
+  }
+  const groups = new Map<string, AppGroup>();
+  for (const t of tracked.values()) {
+    const c = t.conn;
+    if (c.scope === "loopback" && !state.showLocal) continue;
+    const g =
+      groups.get(c.program.key) ??
+      ({ key: c.program.key, program: c.program, conns: [], live: 0, level: "ok", where: "loopback", owners: [], exe: null, user: "", pid: null, lastSeen: 0, ...sockByKey.get(c.program.key) } as AppGroup);
+    g.conns.push(t);
+    if (t.live) g.live++;
+    g.lastSeen = Math.max(g.lastSeen, t.last);
+    const w = c.scope === "internet" ? "internet" : c.scope === "loopback" ? "loopback" : "lan";
+    const rank = { internet: 2, lan: 1, loopback: 0 };
+    if (rank[w] > rank[g.where]) g.where = w;
+    const who = c.scope === "internet" ? c.owner ?? c.host ?? null : c.scope === "lan" ? "home network" : null;
+    if (who && !g.owners.includes(who)) g.owners.push(who);
+    groups.set(g.key, g);
+  }
+  const out = [...groups.values()];
+  for (const g of out) {
+    g.level = worst(g.conns.filter((t) => t.live).map((t) => t.conn.level));
+    g.conns.sort((a, b) => Number(b.live) - Number(a.live) || LEVEL_RANK[b.conn.level] - LEVEL_RANK[a.conn.level] || a.first - b.first);
+  }
+  out.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || Number(b.live > 0) - Number(a.live > 0) || b.live - a.live || a.program.name.localeCompare(b.program.name));
+  return out;
+}
+
+function currentDoors(): Door[] {
+  return state.net ? doors(state.net.sockets, state.net.firewall) : [];
+}
+
+function currentChecks(): Check[] {
+  if (!state.facts || !state.net) return [];
+  return buildChecks(state.facts, currentDoors(), state.net.complete);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sidebar
+
+function renderSidebar() {
+  document.querySelectorAll<HTMLElement>("#nav .folder-row").forEach((r) => r.classList.toggle("selected", r.dataset.screen === state.screen));
+  const groups = appGroups().filter((g) => g.live > 0 && g.where !== "loopback");
+  $("count-connections").textContent = state.net ? String(groups.length) : "";
+  const gl = worst(groups.map((g) => g.level));
+  $("dot-connections").innerHTML = LEVEL_RANK[gl] >= 2 ? dot(gl) : "";
+  const ds = currentDoors().filter((d) => d.reach === "network" && !d.temporary);
+  $("count-doors").textContent = state.net ? String(ds.length) : "";
+  const dl = worst(ds.map((d) => d.level));
+  $("dot-doors").innerHTML = LEVEL_RANK[dl] >= 2 ? dot(dl) : "";
+  const cs = currentChecks();
+  const issues = cs.filter((c) => LEVEL_RANK[c.level] >= 2);
+  $("count-checkup").textContent = state.facts ? (issues.length ? String(issues.length) : "✓") : "";
+  const cl = worst(cs.map((c) => c.level));
+  $("dot-checkup").innerHTML = LEVEL_RANK[cl] >= 2 ? dot(cl) : "";
+  $("btn-theme").innerHTML = currentTheme() === "dark" ? icons.sun : icons.moon;
+  renderAdminCard();
+}
+
+function renderAdminCard() {
+  const a = state.net?.admin;
+  const card = $("admin-card");
+  if (!a) {
+    card.innerHTML = "";
+    return;
+  }
+  let html: string;
+  if (a.state === "on") {
+    html = `<div class="ac-title">${icons.eye} Showing everything</div>
+      <div class="ac-text">You can see every program, including system ones. Wolfman Security only reads; it changes nothing.</div>
+      <button class="btn ac-btn" id="admin-stop">Show Only Mine</button>`;
+  } else if (a.state === "asking") {
+    html = `<div class="ac-title">${icons.key} Waiting for your password…</div>
+      <div class="ac-text">Type your password in the window that opened.</div>
+      <button class="btn ac-btn" id="admin-stop">Cancel</button>`;
+  } else {
+    html = `<div class="ac-title">${icons.eye} Seeing your programs</div>
+      <div class="ac-text">System programs are hidden by Linux. To see them too, give your password once.</div>
+      <button class="btn btn-accent ac-btn" id="admin-start">Show Everything…</button>
+      ${a.message ? `<div class="ac-note">${esc(a.message)}</div>` : ""}`;
+  }
+  if (card.dataset.html !== html) {
+    card.innerHTML = html;
+    card.dataset.html = html;
+    card.className = `admin-card${a.state === "on" ? " on" : ""}`;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Toolbar
+
+function renderToolbar() {
+  const names: Record<Screen, string> = { connections: "Connections", doors: "Open Doors", checkup: "Checkup" };
+  $("tb-name").textContent = names[state.screen];
+  let count = "";
+  let tools = "";
+  if (state.screen === "checkup") {
+    const cs = currentChecks();
+    const n = cs.filter((c) => LEVEL_RANK[c.level] >= 2).length;
+    count = state.factsLoading ? "Checking…" : state.facts ? (n ? plural(n, "thing to look at", "things to look at") : "All good") : "";
+    tools = `<button class="tb-btn tb-text" id="tb-recheck" ${state.factsLoading ? "disabled" : ""}>${icons.refresh}<span>Check Again</span></button>`;
+  } else {
+    if (state.screen === "connections") {
+      const live = [...tracked.values()].filter((t) => t.live && (state.showLocal || t.conn.scope !== "loopback")).length;
+      count = state.net ? plural(live, "connection now", "connections now") : "";
+      tools = `<label class="tb-toggle"><input type="checkbox" id="tg-local" ${state.showLocal ? "checked" : ""}/> Include talk inside this computer</label>`;
+    } else {
+      const ds = currentDoors();
+      const n = ds.filter((d) => d.reach === "network" && !d.temporary).length;
+      count = state.net ? `${plural(n, "door", "doors")} open to other computers` : "";
+      tools = `<label class="tb-toggle"><input type="checkbox" id="tg-temp" ${state.showTemporary ? "checked" : ""}/> Show temporary reply channels</label>`;
+    }
+    tools += `<span class="tb-spacer"></span><span class="tb-status" id="tb-status"></span>
+      <button class="tb-btn" id="tb-pause" title="${state.paused ? "Resume updates" : "Pause updates"}">${state.paused ? icons.play : icons.pause}</button>`;
+  }
+  $("tb-count").textContent = count;
+  const ed = $("tb-editor");
+  if (ed.dataset.html !== tools) {
+    ed.innerHTML = tools;
+    ed.dataset.html = tools;
+  }
+  const st = document.getElementById("tb-status");
+  if (st) st.textContent = state.error ? "Couldn't update" : state.paused ? "Paused" : state.net ? `Updated ${ago(state.net.taken_at)}` : "";
+}
+
+// ---------------------------------------------------------------------------------------------
+// List column
+
+function header(text: string) {
+  return `<div class="list-header">${esc(text)}</div>`;
+}
+
+function renderList() {
+  let html = "";
+  let foot = "";
+  if (state.screen === "connections") {
+    const groups = appGroups().filter((g) => matches(g.program.name, g.exe, ...g.owners, ...g.conns.map((t) => t.conn.host ?? t.conn.remote_ip)));
+    const sections: [AppGroup["where"], string][] = [["internet", "Talking to the internet"], ["lan", "On your home network"], ["loopback", "Inside this computer"]];
+    for (const [where, title] of sections) {
+      const gs = groups.filter((g) => g.where === where);
+      if (!gs.length) continue;
+      html += header(title);
+      for (const g of gs) {
+        const sel = state.selected.connections === g.key;
+        const line =
+          g.live > 0
+            ? `${plural(g.live, "connection", "connections")}${g.owners.length ? ` · ${esc(g.owners.slice(0, 3).join(", "))}${g.owners.length > 3 ? "…" : ""}` : ""}`
+            : `Finished ${ago(g.lastSeen)}`;
+        html += `<div class="note-item${sel ? " selected" : ""}${g.live ? "" : " ended"}" data-key="${esc(g.key)}">
+          <div class="ni-title">${dot(g.live ? g.level : "ok")}<span>${esc(g.program.name)}</span></div>
+          <div class="ni-line">${line}</div></div>`;
+      }
+    }
+    if (!html) html = `<div class="list-empty">${state.net ? (state.filter ? "Nothing matches the filter." : "No program is talking to the network right now.") : "Looking…"}</div>`;
+    if (state.net && !state.net.complete) foot = `Some system programs are hidden. Click "Show Everything" to see them.`;
+  } else if (state.screen === "doors") {
+    const ds = currentDoors().filter((d) => (state.showTemporary || !d.temporary) && matches(String(d.port), d.service?.name, ...d.programs.map((p) => p.name)));
+    const sections: [(d: Door) => boolean, string][] = [
+      [(d) => d.reach === "network" && !d.temporary, "Open to other computers"],
+      [(d) => d.reach === "local", "Only this computer"],
+      [(d) => d.temporary, "Temporary reply channels"],
+    ];
+    for (const [pred, title] of sections) {
+      const part = ds.filter(pred);
+      if (!part.length) continue;
+      html += header(title);
+      for (const d of part) {
+        const sel = state.selected.doors === d.key;
+        const name = d.service?.name ?? d.programs[0]?.name ?? "Unknown";
+        html += `<div class="note-item${sel ? " selected" : ""}" data-key="${esc(d.key)}">
+          <div class="ni-title">${dot(d.level)}<span>${esc(name)}</span></div>
+          <div class="ni-line">Port ${d.port} · ${d.proto.toUpperCase()} · ${esc(d.programs.map((p) => p.name).join(", ") || "unknown program")}</div></div>`;
+      }
+    }
+    if (!html) html = `<div class="list-empty">${state.net ? "No open doors." : "Looking…"}</div>`;
+  } else {
+    const cs = currentChecks().filter((c) => matches(c.title, c.summary));
+    if (state.facts) {
+      const issues = cs.filter((c) => LEVEL_RANK[c.level] >= 2);
+      const lvl = worst(cs.map((c) => c.level));
+      html += `<div class="ck-summary lv-${lvl}">
+        <div class="ck-shield">${icons.shieldBig}</div>
+        <div><div class="ck-big">${issues.length ? plural(issues.length, "thing needs", "things need") + " a look" : "Looking good"}</div>
+        <div class="ck-small">${esc(state.facts.os_name)}</div></div></div>`;
+      const order: [Level[], string][] = [[["bad", "warn"], "To do"], [["info"], "Good to know"], [["ok"], "All fine"]];
+      for (const [lv, title] of order) {
+        const part = cs.filter((c) => lv.includes(c.level));
+        if (!part.length) continue;
+        html += header(title);
+        for (const c of part) {
+          const sel = state.selected.checkup === c.id;
+          html += `<div class="note-item${sel ? " selected" : ""}" data-key="${esc(c.id)}">
+            <div class="ni-title">${dot(c.level)}<span>${esc(c.title)}</span></div>
+            <div class="ni-line">${esc(c.summary)}</div></div>`;
+        }
+      }
+    } else html = `<div class="list-empty">${state.factsLoading ? "Checking your computer…" : ""}</div>`;
+  }
+  if (listEl.dataset.html !== html) {
+    listEl.innerHTML = html;
+    listEl.dataset.html = html;
+  }
+  const lf = $("list-foot");
+  lf.textContent = foot;
+  lf.hidden = !foot;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Detail pane
+
+function emptyDetail(text: string) {
+  return `<div class="detail-empty"><div class="de-icon">${icons.shieldBig}</div><div>${esc(text)}</div></div>`;
+}
+
+function connAdvice(c: Conn): string | null {
+  if (c.dir === "in" && c.scope === "internet")
+    return "Someone outside your home is connected to this computer. If you didn't set this up yourself, switch on the firewall (see Checkup) and turn this program off.";
+  if (c.dir === "in") return "Another device on your network is connected to this computer. That's normal for things like file sharing or a phone app, if you use them.";
+  if (c.service.encrypted === false && c.scope === "internet" && c.remote_port !== 53)
+    return "This conversation is not encrypted. Others on the same Wi-Fi, or along the way, could read it. That's fine for downloading public software updates (they are signed), but never type passwords on a page whose address starts with http:// instead of https://.";
+  return null;
+}
+
+function renderConnDetail(g: AppGroup): string {
+  const liveConns = g.conns.filter((t) => t.live);
+  const ended = g.conns.filter((t) => !t.live);
+  const card = (t: Tracked) => {
+    const c = t.conn;
+    const advice = connAdvice(c);
+    const meta = [
+      c.scope === "internet" || c.scope === "lan" ? esc(c.remote_ip) : null,
+      `port ${c.dir === "in" ? c.local_port : c.remote_port}`,
+      c.proto.toUpperCase(),
+      t.live ? `open for ${duration(Date.now() - t.first)}` : `ended ${ago(t.last)}`,
+    ].filter(Boolean).join(" · ");
+    return `<div class="cn-card lv-${t.live ? c.level : "ok"}${t.live ? "" : " ended"}">
+      <span class="cn-dir" title="${c.dir === "in" ? "Incoming: someone else started it" : "Outgoing: this program started it"}">${c.dir === "in" ? icons.in : icons.out}</span>
+      <div class="cn-body"><div class="cn-text">${esc(c.sentence)}</div><div class="cn-meta">${meta}</div>
+      ${advice && t.live ? `<div class="cn-advice">${esc(advice)}</div>` : ""}</div></div>`;
+  };
+  const facts = [
+    g.exe ? `<div class="kv"><span>Program file</span><code>${esc(g.exe)}</code></div>` : "",
+    g.user ? `<div class="kv"><span>Runs as</span><b>${esc(g.user === state.net?.my_user ? `you (${g.user})` : g.user)}</b></div>` : "",
+    g.pid ? `<div class="kv"><span>Process number</span><b>${g.pid}</b></div>` : "",
+  ].join("");
+  return `<div class="dt-head"><h1>${esc(g.program.name)}</h1>${pill(g.live ? g.level : "ok")}</div>
+    <p class="lead">${esc(`${g.program.visible ? g.program.name + " is " : "This is "}${g.program.what}`)}</p>
+    ${facts ? `<div class="kv-box">${facts}</div>` : ""}
+    ${!g.program.visible ? `<div class="dt-actions"><button class="btn btn-accent" data-action="show-everything">Show Everything…</button></div>` : ""}
+    <h3>${liveConns.length ? `Talking now (${liveConns.length})` : "Not talking right now"}</h3>
+    ${liveConns.map(card).join("") || `<div class="dt-muted">This program has no open connections at the moment.</div>`}
+    ${ended.length ? `<h3>Finished in the last two minutes (${ended.length})</h3>${ended.map(card).join("")}` : ""}
+    <div class="dt-help"><b>How to read this:</b> ${icons.out} outgoing means this program started the conversation, which is how almost all apps work. ${icons.in} incoming means another computer started it. "Secure" means the conversation is encrypted, so nobody in between can read it.</div>`;
+}
+
+function renderDoorDetail(d: Door): string {
+  const name = d.service?.name ?? d.programs[0]?.name ?? `Port ${d.port}`;
+  const programs = d.programs
+    .map((p) => `<div class="kv"><span>Program</span><b>${esc(p.name)}</b></div><div class="dt-muted small">${esc(p.visible ? `${p.name} is ${p.what}` : `This is ${p.what}`)}</div>`)
+    .join("");
+  const reach =
+    d.reach === "local"
+      ? "Only programs on this computer can connect to it. Other computers can't, so it's safe."
+      : d.temporary
+        ? "A program opened this channel to receive replies (for example to a name lookup or a video call). It closes again by itself."
+        : d.firewall === "blocked"
+          ? "The program accepts connections from other computers, but your firewall stops them before they get there."
+          : d.firewall === "off"
+            ? "Other computers on the same network can connect to it, because your firewall is off. On a home network behind a router, computers on the internet normally can't, unless the router was told to let them."
+            : d.firewall === "allowed"
+              ? "Other computers can connect to it: your firewall has an exception for this door."
+              : "Other computers may be able to connect to it. Click \"Show Everything\" so Wolfman Security can ask the firewall.";
+  let todo = "";
+  if (d.reach === "network" && !d.temporary && d.firewall !== "blocked") {
+    todo = d.service?.advice ?? (LEVEL_RANK[d.level] >= 2 ? "If you don't know what this is or don't use it, find the program in the menu and switch off its sharing or server option, or uninstall it. Switching on the firewall also closes this door to other computers." : "Nothing to do. This is normal on most computers.");
+    if (d.firewall === "off") todo += " The simplest protection is to switch on the firewall (see Checkup).";
+  } else todo = "Nothing to do.";
+  return `<div class="dt-head"><h1>${esc(name)}</h1>${pill(d.level)}</div>
+    <p class="lead">Door number ${d.port} (${d.proto.toUpperCase()}). ${esc(d.headline.slice(d.headline.indexOf(": ") + 2))}</p>
+    ${d.service ? `<h3>What is it?</h3><p>${esc(d.service.what.charAt(0).toUpperCase() + d.service.what.slice(1))}</p>` : ""}
+    <h3>Which program?</h3><div class="kv-box">${programs || `<div class="dt-muted">Unknown.</div>`}</div>
+    <h3>Who can knock?</h3><p>${esc(reach)}</p>
+    <h3>What should I do?</h3><p>${esc(todo)}</p>
+    <div class="dt-help"><b>What's a door (port)?</b> Programs that want other programs to contact them open a numbered door, called a port, and wait there. A door that only this computer can use is harmless. A door other computers can reach is only as safe as the program behind it.</div>`;
+}
+
+function renderCheckDetail(c: Check): string {
+  const steps = c.steps.length ? `<h3>How to fix it</h3><ol class="steps">${c.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : "";
+  const cmds = c.commands?.length
+    ? `<h3>Or in a terminal</h3>${c.commands.map((cmd) => `<div class="cmd"><code>${esc(cmd)}</code><button class="tb-btn" data-copy="${esc(cmd)}" title="Copy">${icons.copy}</button></div>`).join("")}`
+    : "";
+  const action = c.action ? `<div class="dt-actions"><button class="btn btn-accent" data-action="${c.action.id}">${esc(c.action.label)}${c.action.id === "show-everything" ? "…" : ""}</button></div>` : "";
+  return `<div class="dt-head"><h1>${esc(c.title)}</h1>${pill(c.level)}</div>
+    <p class="lead">${esc(c.summary)}</p>
+    <h3>What this means</h3><p>${esc(c.meaning)}</p>
+    ${steps}${action}${cmds}`;
+}
+
+function renderDetail() {
+  // don't pull text away from under someone selecting or copying it
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed && detailEl.contains(sel.anchorNode)) return;
+  let html: string;
+  if (state.screen === "connections") {
+    const groups = appGroups();
+    const g = groups.find((x) => x.key === state.selected.connections);
+    html = g ? renderConnDetail(g) : emptyDetail(groups.length ? "Choose a program on the left to see who it's talking to." : "Nothing to show yet.");
+  } else if (state.screen === "doors") {
+    const d = currentDoors().find((x) => x.key === state.selected.doors);
+    html = d ? renderDoorDetail(d) : emptyDetail("Choose a door on the left to see what it is and whether it's safe.");
+  } else {
+    const c = currentChecks().find((x) => x.id === state.selected.checkup);
+    html = c ? renderCheckDetail(c) : emptyDetail(state.factsLoading ? "Checking your computer…" : "Choose a check on the left.");
+  }
+  if (detailEl.dataset.html !== html) {
+    detailEl.innerHTML = html;
+    detailEl.dataset.html = html;
+  }
+}
+
+/** Selects the first row when nothing (or something gone) is selected. */
+function ensureSelection() {
+  const keys = [...listEl.querySelectorAll<HTMLElement>(".note-item")].map((e) => e.dataset.key!);
+  const cur = state.selected[state.screen];
+  if (!cur || !keys.includes(cur)) {
+    // a connection group that just ended stays selected while it's still listed
+    state.selected[state.screen] = keys[0] ?? null;
+    return true;
+  }
+  return false;
+}
+
+function render() {
+  renderSidebar();
+  renderToolbar();
+  renderList();
+  if (ensureSelection()) renderList();
+  renderDetail();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loading
+
+let pollTimer = 0;
+
+async function poll() {
+  window.clearTimeout(pollTimer);
+  if (!state.paused && document.visibilityState === "visible") {
+    try {
+      state.net = await api.network(prefs.lookupNames);
+      state.error = null;
+      updateTracked(state.net);
+    } catch (e) {
+      state.error = String(e);
+    }
+    render();
+  }
+  pollTimer = window.setTimeout(poll, prefs.refreshSeconds * 1000);
+}
+
+async function loadFacts() {
+  if (state.factsLoading) return;
+  state.factsLoading = true;
+  render();
+  try {
+    state.facts = await api.facts();
+  } catch (e) {
+    toast(`Checkup failed: ${e}`);
+  }
+  state.factsLoading = false;
+  render();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actions
+
+async function showEverything() {
+  try {
+    const st = await api.adminStart();
+    if (state.net) state.net.admin = st;
+    render();
+    // the helper's first report arrives a moment after the password
+    window.setTimeout(poll, 600);
+  } catch (e) {
+    infoDialog("Can't show everything yet", String(e));
+  }
+}
+
+async function runAction(id: ActionId) {
+  if (id === "show-everything") return showEverything();
+  if (id === "open-updater") {
+    try {
+      await api.openUpdater();
+      toast("Opening the Update Manager…");
+    } catch (e) {
+      infoDialog("Couldn't open the Update Manager", String(e));
+    }
+    return;
+  }
+  if (id === "enable-firewall") {
+    const c = currentChecks().find((x) => x.action?.id === id);
+    const ok = await confirmDialog("Turn on the firewall?", c?.action?.confirm ?? "", "Turn On");
+    if (!ok) return;
+    try {
+      await api.enableFirewall();
+      toast("The firewall is on.", true);
+    } catch (e) {
+      infoDialog("The firewall wasn't turned on", String(e));
+    }
+    await Promise.all([loadFacts(), poll()]);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events
+
+$("nav").addEventListener("click", (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>(".folder-row");
+  if (!row) return;
+  state.screen = row.dataset.screen as Screen;
+  if (state.screen === "checkup" && !state.facts) void loadFacts();
+  render();
+});
+
+listEl.addEventListener("click", (e) => {
+  const item = (e.target as HTMLElement).closest<HTMLElement>(".note-item");
+  if (!item) return;
+  state.selected[state.screen] = item.dataset.key!;
+  render();
+});
+
+listEl.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const items = [...listEl.querySelectorAll<HTMLElement>(".note-item")];
+  const i = items.findIndex((x) => x.dataset.key === state.selected[state.screen]);
+  const next = items[Math.min(items.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+  if (next) {
+    state.selected[state.screen] = next.dataset.key!;
+    render();
+    listEl.querySelector(".note-item.selected")?.scrollIntoView({ block: "nearest" });
+  }
+});
+
+const filterEl = $("filter") as HTMLInputElement;
+filterEl.addEventListener("input", () => {
+  state.filter = filterEl.value;
+  $("filter-clear").style.visibility = state.filter ? "visible" : "hidden";
+  render();
+});
+$("filter-clear").addEventListener("click", () => {
+  filterEl.value = "";
+  state.filter = "";
+  $("filter-clear").style.visibility = "hidden";
+  render();
+});
+
+$("tb-editor").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>("button");
+  if (!b) return;
+  if (b.id === "tb-pause") {
+    state.paused = !state.paused;
+    if (!state.paused) void poll();
+    else render();
+  } else if (b.id === "tb-recheck") void Promise.all([loadFacts(), poll()]);
+});
+$("tb-editor").addEventListener("change", (e) => {
+  const t = e.target as HTMLInputElement;
+  if (t.id === "tg-local") state.showLocal = t.checked;
+  if (t.id === "tg-temp") state.showTemporary = t.checked;
+  render();
+});
+
+$("admin-card").addEventListener("click", async (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>("button");
+  if (!b) return;
+  if (b.id === "admin-start") await showEverything();
+  if (b.id === "admin-stop") {
+    const st = await api.adminStop();
+    if (state.net) state.net.admin = st;
+    await poll();
+  }
+});
+
+detailEl.addEventListener("click", async (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>("button");
+  if (!b) return;
+  if (b.dataset.copy) {
+    await navigator.clipboard.writeText(b.dataset.copy).catch(() => {});
+    toast("Copied. Paste it in a terminal with Ctrl+Shift+V.", true);
+  } else if (b.dataset.action) void runAction(b.dataset.action as ActionId);
+});
+
+$("btn-theme").addEventListener("click", () => toggleTheme());
+const settings = () => openSettings(prefs, () => void poll());
+$("btn-settings").addEventListener("click", settings);
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+    e.preventDefault();
+    settings();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    filterEl.focus();
+    filterEl.select();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+    state.screen = "connections";
+    render();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === "2") {
+    state.screen = "doors";
+    render();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === "3") {
+    state.screen = "checkup";
+    if (!state.facts) void loadFacts();
+    render();
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void poll();
+});
+
+// "Updated 3 s ago" keeps counting between updates
+window.setInterval(() => {
+  const st = document.getElementById("tb-status");
+  if (st && state.net && !state.paused && !state.error) st.textContent = `Updated ${ago(state.net.taken_at)}`;
+}, 1000);
+
+// ---------------------------------------------------------------------------------------------
+// Start
+
+initTheme(() => render());
+void initAccent({ get: () => api.getPref("accent"), set: (v) => api.setPref("accent", v) });
+render();
+void poll();
+void loadFacts();
+requestAnimationFrame(() => document.body.classList.add("ready"));
