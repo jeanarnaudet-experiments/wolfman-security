@@ -133,6 +133,17 @@ function scriptName(cmdline: string | null): string | null {
 }
 
 export function programInfo(s: Pick<Sock, "process" | "exe" | "cmdline" | "app_name" | "user" | "uid">): ProgramInfo {
+  if (!s.process && s.user === "_apt") {
+    // apt downloads updates under its own account, in short connections that end quickly
+    return {
+      key: "n:Software updates (apt)",
+      name: "Software updates (apt)",
+      what: "the system's package downloader. It fetches software updates and programs you install, from the servers of your Linux distribution.",
+      visible: false,
+      trustId: null,
+      trusted: false,
+    };
+  }
   if (!s.process) {
     const sys = s.uid === 0 || s.uid < 1000;
     return {

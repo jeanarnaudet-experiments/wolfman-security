@@ -146,6 +146,17 @@ pub struct SsSock {
     pub uid: u32,
     pub sent: u64,
     pub recv: u64,
+    /// The process that owns it, as `ss -p` reports it (only for our own programs without admin rights).
+    pub process: Option<String>,
+    pub pid: Option<u32>,
+}
+
+/// `users:(("firefox-bin",pid=5799,fd=166))` → ("firefox-bin", 5799)
+fn parse_users(line: &str) -> Option<(String, u32)> {
+    let rest = &line[line.find("users:((\"")? + 9..];
+    let (name, rest) = rest.split_once('"')?;
+    let pid = rest.strip_prefix(",pid=")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    Some((name.to_string(), pid))
 }
 
 fn parse_addr(tok: &str) -> Option<IpAddr> {
@@ -159,7 +170,7 @@ fn parse_addr(tok: &str) -> Option<IpAddr> {
     })
 }
 
-/// Reads `ss -tinHe state connected`: one line per socket, then an indented line of TCP details.
+/// Reads `ss -tinHep state connected`: one line per socket, then an indented line of TCP details.
 pub fn parse_ss(text: &str) -> Vec<SsSock> {
     let mut out = Vec::new();
     let mut cur: Option<SsSock> = None;
@@ -175,7 +186,17 @@ pub fn parse_ss(text: &str) -> Vec<SsSock> {
                 .collect();
             let field = |k: &str| line.split_whitespace().find_map(|t| t.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok());
             if let (Some(&local), Some(&remote), Some(inode)) = (addrs.first(), addrs.get(1), field("ino:")) {
-                cur = Some(SsSock { local, remote, inode, uid: field("uid:").unwrap_or(0) as u32, sent: 0, recv: 0 });
+                let owner = parse_users(line);
+                cur = Some(SsSock {
+                    local,
+                    remote,
+                    inode,
+                    uid: field("uid:").unwrap_or(0) as u32,
+                    sent: 0,
+                    recv: 0,
+                    process: owner.as_ref().map(|o| o.0.clone()),
+                    pid: owner.map(|o| o.1),
+                });
             }
         } else if let Some(s) = cur.as_mut() {
             let field = |k: &str| line.split_whitespace().find_map(|t| t.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok());
@@ -191,7 +212,8 @@ pub fn parse_ss(text: &str) -> Vec<SsSock> {
 
 fn read_ss() -> Option<Vec<SsSock>> {
     let out = Command::new("ss")
-        .args(["-tinHe", "state", "connected"])
+        // -p: the owning program, read in the same instant (a short connection may be gone by the next look)
+        .args(["-tinHep", "state", "connected"])
         .env("LANG", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -278,8 +300,12 @@ impl Monitor {
                     continue;
                 }
                 let owner = by_inode.get(&c.inode);
-                let process = owner.and_then(|s| s.process.clone());
-                let exe = owner.and_then(|s| s.exe.clone());
+                // not in the snapshot (opened or closed between the two looks): ask ss's own answer
+                let process = owner.and_then(|s| s.process.clone()).or_else(|| c.process.clone());
+                let exe = owner.and_then(|s| s.exe.clone()).or_else(|| {
+                    let pid = c.pid?;
+                    std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
+                });
                 let key = program_key(process.as_deref(), exe.as_deref(), c.uid);
                 let entry = g.usage.days.entry(day.clone()).or_default().entry(key).or_insert_with(|| Usage {
                     app_name: names::app_name(process.as_deref(), exe.as_deref()),
@@ -512,6 +538,9 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
         assert_eq!(s[1].local, "192.168.0.28".parse::<IpAddr>().unwrap());
         assert_eq!(s[1].uid, 0);
         assert_eq!(s[2].remote, "fe80::2".parse::<IpAddr>().unwrap());
+        assert_eq!(s[0].process, None);
+        let p = parse_ss("ESTAB 0 0 192.168.0.28:51472 34.107.243.93:443 users:((\"firefox-bin\",pid=5799,fd=166)) uid:1000 ino:116826 sk:33 <->\n\t bytes_acked:5 bytes_received:7\n");
+        assert_eq!((p[0].process.as_deref(), p[0].pid, p[0].recv), (Some("firefox-bin"), Some(5799), 7));
     }
 
     fn sock(p: &str, inode: u64, state: &str, remote: &str, lport: u16) -> scan::Socket {
@@ -539,7 +568,7 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
         let r = names::Resolver::new();
         let ff = sock("firefox", 1, "established", "142.250.74.14", 40000);
         let snap = |s: Vec<scan::Socket>| scan::Snapshot { sockets: s, complete: true, taken_at: 1 };
-        let ss = |inode, sent, recv| SsSock { local: "192.168.1.2".parse().unwrap(), remote: "142.250.74.14".parse().unwrap(), inode, uid: 1000, sent, recv };
+        let ss = |inode, sent, recv| SsSock { local: "192.168.1.2".parse().unwrap(), remote: "142.250.74.14".parse().unwrap(), inode, uid: 1000, sent, recv, process: None, pid: None };
 
         // first look: what's there is known, no alerts, old bytes not counted
         assert!(m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 500, 9000)]), &r).is_empty());

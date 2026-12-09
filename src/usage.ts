@@ -131,6 +131,7 @@ export function usageRemark(p: ProgUsage): string | null {
   if (w.sent > 500 * MB && w.sent > w.recv) {
     return `${p.program.name} sent out more than it received this week. That's normal for backup and cloud sync programs, video calls, and file sharing. If ${p.program.name} isn't one of those and you don't know why it uploads so much, it's worth looking into.`;
   }
+  if (p.program.key === "n:Software updates (apt)") return null;
   if (!p.program.visible) {
     return "This is traffic from system programs that Linux hides from you, usually software updates, the clock and name lookups. Click \"Show Everything\" to see them by name from now on.";
   }
