@@ -5,23 +5,26 @@ import "@fontsource/inter/700.css";
 import "./styles.css";
 
 import { initAccent } from "./accent";
-import { alertDetail, alertLevel, alertLine, alertTitle } from "./alerts";
-import { api, type Alert, type BlockView, type Facts, type NetView, type UsageView } from "./api";
+import { alertDetail, alertLevel, alertLine, alertProgram, alertTitle } from "./alerts";
+import { api, dayKey, type Alert, type BlockView, type Facts, type HistoryEntry, type NetView, type TrustedProgram, type UsageView } from "./api";
 import { buildChecks, type Check } from "./checks";
-import { blockAction, doorActions, unblockAction, type Action } from "./fixes";
+import { blockAction, doorActions, trustAction, unblockAction, type Action } from "./fixes";
+import { byHour, dayLabel, historyItem, timeRange, type HistoryItem } from "./history";
 import { confirmDialog, esc, infoDialog, toast } from "./dialogs";
 import { icons } from "./icons";
-import { LEVEL_RANK, connections, doors, programInfo, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
+import { LEVEL_RANK, connections, doors, programInfo, setTrustedIds, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
 import { loadPrefs, openSettings } from "./settings";
 import { currentTheme, initTheme, toggleTheme } from "./theme";
 import { aggregate, barChart, formatBytes, rangeOf, sizeHint, usageRemark, type ProgUsage, type Range } from "./usage";
 
-type Screen = "connections" | "doors" | "usage" | "alerts" | "checkup";
+type Screen = "connections" | "history" | "doors" | "usage" | "alerts" | "checkup";
+/** Sidebar order; Ctrl+1… follow it. */
+const SCREENS: Screen[] = ["connections", "history", "doors", "usage", "alerts", "checkup"];
 
 const prefs = loadPrefs();
 const state = {
   screen: "connections" as Screen,
-  selected: { connections: null, doors: null, usage: null, alerts: null, checkup: null } as Record<Screen, string | null>,
+  selected: { connections: null, history: null, doors: null, usage: null, alerts: null, checkup: null } as Record<Screen, string | null>,
   filter: "",
   paused: false,
   showLocal: false,
@@ -34,6 +37,11 @@ const state = {
   alerts: [] as Alert[],
   range: "today" as Range,
   blocked: { programs: [], problem: null } as BlockView,
+  trusted: [] as TrustedProgram[],
+  /** The day shown in History ("2026-12-10"), its entries, and the days that have a history. */
+  historyDay: dayKey(new Date()),
+  history: null as HistoryEntry[] | null,
+  historyDays: [] as string[],
   /** A fix is running (waiting for the password or the change): its buttons are disabled. */
   busy: false,
 };
@@ -60,6 +68,7 @@ app.innerHTML = `
       <div class="sb-label">Your computer</div>
       <ul class="folder-list" id="nav">
         <li class="folder-row" data-screen="connections"><span class="f-icon">${icons.connections}</span><span class="f-name">Connections</span><span class="f-dot" id="dot-connections"></span><span class="f-count" id="count-connections"></span></li>
+        <li class="folder-row" data-screen="history"><span class="f-icon">${icons.clock}</span><span class="f-name">History</span><span class="f-dot" id="dot-history"></span><span class="f-count" id="count-history"></span></li>
         <li class="folder-row" data-screen="doors"><span class="f-icon">${icons.doors}</span><span class="f-name">Open Doors</span><span class="f-dot" id="dot-doors"></span><span class="f-count" id="count-doors"></span></li>
         <li class="folder-row" data-screen="usage"><span class="f-icon">${icons.usage}</span><span class="f-name">Data Usage</span><span class="f-dot" id="dot-usage"></span><span class="f-count" id="count-usage"></span></li>
         <li class="folder-row" data-screen="alerts"><span class="f-icon">${icons.bell}</span><span class="f-name">Alerts</span><span class="f-dot" id="dot-alerts"></span><span class="f-count" id="count-alerts"></span></li>
@@ -215,6 +224,25 @@ function usagePrograms(): ProgUsage[] {
   return programs.filter((p) => total(p) > 0).sort((a, b) => total(b) - total(a));
 }
 
+function todayAndYesterday(): [string, string] {
+  return [dayKey(new Date()), dayKey(new Date(Date.now() - 86_400_000))];
+}
+
+function historyItems(): HistoryItem[] {
+  return (state.history ?? []).map(historyItem);
+}
+
+async function loadHistory() {
+  try {
+    const [entries, days] = await Promise.all([api.history(state.historyDay), api.historyDays()]);
+    state.history = entries;
+    state.historyDays = days;
+  } catch (e) {
+    state.error = String(e);
+  }
+  render();
+}
+
 const unseenAlerts = () => state.alerts.filter((a) => !a.seen);
 
 // ---------------------------------------------------------------------------------------------
@@ -280,7 +308,7 @@ function renderAdminCard() {
 // Toolbar
 
 function renderToolbar() {
-  const names: Record<Screen, string> = { connections: "Connections", doors: "Open Doors", usage: "Data Usage", alerts: "Alerts", checkup: "Checkup" };
+  const names: Record<Screen, string> = { connections: "Connections", history: "History", doors: "Open Doors", usage: "Data Usage", alerts: "Alerts", checkup: "Checkup" };
   $("tb-name").textContent = names[state.screen];
   let count = "";
   let tools = "";
@@ -292,6 +320,15 @@ function renderToolbar() {
     tools = `<div class="seg" id="tb-range">${(["today", "week", "month"] as Range[])
       .map((r) => `<button class="seg-btn${r === state.range ? " on" : ""}" data-range="${r}">${{ today: "Today", week: "7 Days", month: "30 Days" }[r]}</button>`)
       .join("")}</div>`;
+  } else if (state.screen === "history") {
+    const items = historyItems();
+    count = state.history ? `${dayLabel(state.historyDay, ...todayAndYesterday())}: ${plural(items.length, "entry", "entries")}` : "";
+    const days = [...new Set([dayKey(new Date()), ...state.historyDays])].sort().reverse();
+    tools = `<select class="tb-select" id="tb-day" title="Choose a day">${days
+      .map((d) => `<option value="${d}"${d === state.historyDay ? " selected" : ""}>${esc(dayLabel(d, ...todayAndYesterday()))}</option>`)
+      .join("")}</select>
+      <span class="tb-spacer"></span>
+      <button class="tb-btn tb-text" id="tb-clear-history" ${state.historyDays.length ? "" : "disabled"}><span>Clear History…</span></button>`;
   } else if (state.screen === "alerts") {
     const n = unseenAlerts().length;
     count = state.alerts.length ? (n ? plural(n, "new alert", "new alerts") : "No new alerts") : "";
@@ -353,6 +390,23 @@ function renderList() {
       }
     } else html += `<div class="list-empty">${state.usage ? "No traffic counted yet for this period." : "Loading…"}</div>`;
     foot = "Counted while Wolfman Security runs (also with its window closed). Some streaming and video calls use a kind of traffic Linux doesn't count per program, so those may show less.";
+  } else if (state.screen === "history") {
+    const items = historyItems().filter((it) => matches(it.program.name, it.entry.exe, it.where, it.service, it.entry.remote_ip));
+    for (const [title, group] of byHour(items)) {
+      html += header(title);
+      for (const it of group) {
+        const sel = state.selected.history === it.key;
+        const arrow = it.entry.dir === "in" ? "←" : "→";
+        html += `<div class="note-item${sel ? " selected" : ""}" data-key="${esc(it.key)}">
+          <div class="ni-title">${dot(it.level)}<span>${esc(`${it.program.name} ${arrow} ${it.whereShort}`)}</span></div>
+          <div class="ni-line">${esc(timeRange(it.entry))} · ${esc(it.service)}${it.entry.count > 1 ? ` · ${it.entry.count}×` : ""}</div></div>`;
+      }
+    }
+    if (!html)
+      html = `<div class="list-empty">${
+        state.history === null ? "Loading…" : state.filter ? "Nothing matches the filter." : "Nothing was recorded on this day. History is kept while Wolfman Security runs (also with its window closed)."
+      }</div>`;
+    foot = "Repeated connections from a program to the same place are shown as one line. Kept for 30 days, only on this computer.";
   } else if (state.screen === "alerts") {
     const as = state.alerts.filter((a) => matches(alertTitle(a), a.exe, a.process));
     const parts: [Alert[], string][] = [[as.filter((a) => !a.seen), "New"], [as.filter((a) => a.seen), "Earlier"]];
@@ -454,7 +508,7 @@ function actionButtons(actions: Action[] | undefined): string {
   const btns = actions.map((a) => {
     const n = shownActions.push(a) - 1;
     const dots = a.id === "fix" || a.id === "show-everything" ? "…" : "";
-    const cls = a.id === "fix" && a.secondary ? "btn" : "btn btn-accent";
+    const cls = "secondary" in a && a.secondary ? "btn" : "btn btn-accent";
     return `<button class="${cls}" data-act="${n}"${state.busy ? " disabled" : ""}>${esc(a.label)}${dots}</button>`;
   });
   return `<div class="dt-actions">${btns.join("")}</div>`;
@@ -494,12 +548,12 @@ function renderConnDetail(g: AppGroup): string {
     g.pid ? `<div class="kv"><span>Process number</span><b>${g.pid}</b></div>` : "",
   ].join("");
   const blocked = blockedExe(g.exe);
-  return `<div class="dt-head"><h1>${esc(g.program.name)}</h1>${blocked ? pill("info", "Blocked") : pill(g.live ? g.level : "ok")}</div>
+  return `<div class="dt-head"><h1>${esc(g.program.name)}</h1>${blocked ? pill("info", "Blocked") : g.program.trusted && (!g.live || g.level === "ok") ? pill("ok", "Trusted") : pill(g.live ? g.level : "ok")}</div>
     <p class="lead">${esc(`${g.program.visible ? g.program.name + " is " : "This is "}${g.program.what}`)}</p>
     ${facts ? `<div class="kv-box">${facts}</div>` : ""}
     ${!g.program.visible ? actionButtons([{ id: "show-everything", label: "Show Everything" }]) : ""}
     ${blocked ? `<div class="cn-card lv-info" style="margin-top:10px"><div class="cn-body"><div class="cn-text">You blocked ${esc(g.program.name)} from the network. It can only talk to other programs on this computer.</div></div></div>` : ""}
-    ${g.exe && g.program.visible ? actionButtons([blocked ? unblockAction(g.exe, g.program.name) : blockAction(g.exe, g.program.name)]) : ""}
+    ${actionButtons([...trustAction(g.program), ...(g.exe && g.program.visible ? [blocked ? unblockAction(g.exe, g.program.name) : blockAction(g.exe, g.program.name)] : [])])}
     <h3>${liveConns.length ? `Talking now (${liveConns.length})` : "Not talking right now"}</h3>
     ${liveConns.map(card).join("") || `<div class="dt-muted">This program has no open connections at the moment.</div>`}
     ${ended.length ? `<h3>Finished in the last two minutes (${ended.length})</h3>${ended.map(card).join("")}` : ""}
@@ -534,8 +588,39 @@ function renderDoorDetail(d: Door): string {
     <h3>Which program?</h3><div class="kv-box">${programs || `<div class="dt-muted">Unknown.</div>`}</div>
     <h3>Who can knock?</h3><p>${esc(reach)}</p>
     <h3>What should I do?</h3><p>${esc(todo)}</p>
-    ${state.net ? actionButtons(doorActions(d, state.net.firewall)) : ""}
+    ${state.net ? actionButtons([...doorActions(d, state.net.firewall), ...(d.programs.length === 1 ? trustAction(d.programs[0]) : [])]) : ""}
     <div class="dt-help"><b>What's a door (port)?</b> Programs that want other programs to contact them open a numbered door, called a port, and wait there. A door that only this computer can use is harmless. A door other computers can reach is only as safe as the program behind it.</div>`;
+}
+
+function renderHistoryDetail(it: HistoryItem): string {
+  const e = it.entry;
+  const mins = Math.round((e.last - e.first) / 60_000);
+  const when = `${new Date(e.first).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}, ${timeRange(e)}${mins >= 1 ? ` (${duration(e.last - e.first)})` : ""}`;
+  const facts = [
+    `<div class="kv"><span>When</span><b>${esc(when)}</b></div>`,
+    `<div class="kv"><span>${e.dir === "in" ? "From" : "To"}</span><b>${esc(e.remote_host ? `${e.remote_host} (${e.remote_ip})` : e.remote_ip)}</b></div>`,
+    `<div class="kv"><span>${e.dir === "in" ? "Door" : "Port"}</span><b>${e.port} (${e.proto.toUpperCase()})</b></div>`,
+    `<div class="kv"><span>Connections</span><b>${e.count}</b></div>`,
+    e.exe ? `<div class="kv"><span>Program file</span><code>${esc(e.exe)}</code></div>` : "",
+    `<div class="kv"><span>Runs as</span><b>${esc(e.user === state.net?.my_user ? `you (${e.user})` : e.user)}</b></div>`,
+  ].join("");
+  let advice = "";
+  if (e.dir === "in")
+    advice =
+      e.scope === "internet"
+        ? "Someone outside your home connected to this computer. If you didn't set this up yourself, check Open Doors and switch on the firewall (see Checkup)."
+        : "Another device on your network connected to this computer. That's normal for things like file sharing or a phone app, if you use them.";
+  else if (it.level === "bad")
+    advice = "This program runs from a hidden or temporary folder, which is a common sign of unwanted software. If you don't know it, search for its name online, block it, and consider asking someone you trust to look at the computer.";
+  else if (it.level === "warn")
+    advice = "This conversation was not encrypted, so others on the same Wi-Fi or along the way could have read it. That's fine for public software updates, but never type passwords on pages starting with http://.";
+  return `<div class="dt-head"><h1>${esc(it.program.name)}</h1>${it.program.trusted && it.level === "ok" ? pill("ok", "Trusted") : pill(it.level)}</div>
+    <p class="lead">${esc(it.sentence)}</p>
+    <div class="kv-box">${facts}</div>
+    ${advice ? `<div class="cn-card lv-${it.level}" style="margin-top:10px"><div class="cn-body"><div class="cn-text">${esc(advice)}</div></div></div>` : ""}
+    <h3>What is it?</h3><p>${esc(`${it.program.visible ? it.program.name + " is " : "This is "}${it.program.what}`)}</p>
+    ${actionButtons(trustAction(it.program))}
+    <div class="dt-help"><b>How to read this:</b> each line is one program talking to one place. When it talks to the same place again and again within ten minutes, it stays one line, with the number of connections.</div>`;
 }
 
 function renderCheckDetail(c: Check): string {
@@ -577,6 +662,9 @@ function renderDetail() {
   if (state.screen === "usage") {
     const p = usagePrograms().find((x) => x.key === state.selected.usage);
     html = p ? renderUsageDetail(p) : emptyDetail(state.usage ? "Choose a program on the left to see how much it sends and receives." : "Loading…");
+  } else if (state.screen === "history") {
+    const it = historyItems().find((x) => x.key === state.selected.history);
+    html = it ? renderHistoryDetail(it) : emptyDetail(state.history?.length ? "Choose a line on the left to see what happened." : "Nothing to show.");
   } else if (state.screen === "alerts") {
     const a = state.alerts.find((x) => String(x.id) === state.selected.alerts);
     if (a && !a.seen && document.visibilityState === "visible") {
@@ -588,7 +676,7 @@ function renderDetail() {
       });
     }
     html = a
-      ? `<div class="dt-head"><h1>${esc(alertTitle(a))}</h1>${pill(alertLevel(a))}</div>${alertDetail(a)}`
+      ? `<div class="dt-head"><h1>${esc(alertTitle(a))}</h1>${pill(alertLevel(a))}</div>${alertDetail(a)}${actionButtons(trustAction(alertProgram(a)))}`
       : emptyDetail("Nothing to show.");
   } else if (state.screen === "connections") {
     const groups = appGroups();
@@ -649,6 +737,7 @@ async function poll() {
       // updates installed, firewall or settings changed elsewhere: check again by itself
       if (factsStamp !== null && stamp !== factsStamp && state.facts) void loadFacts();
       factsStamp = stamp;
+      if (state.screen === "history" && state.historyDay === dayKey(new Date())) void loadHistory();
       state.net = net;
       state.blocked = blocked;
       state.usage = usage;
@@ -713,6 +802,13 @@ async function runAction(a: Action) {
     await loadFacts();
     return;
   }
+  if (a.id === "trust") {
+    await api.setTrusted(a.exe, a.name, a.on);
+    await loadTrusted();
+    toast(a.on ? `${a.name} is marked as trusted.` : `${a.name} is no longer trusted.`, true);
+    render();
+    return;
+  }
   if (a.id !== "fix") return;
   // a change to the system: explain, ask, then the password prompt
   if (a.args[0] === "block") {
@@ -732,6 +828,16 @@ async function runAction(a: Action) {
   await Promise.all([loadFacts(), poll()]);
 }
 
+async function loadTrusted() {
+  state.trusted = await api.trusted().catch(() => state.trusted);
+  setTrustedIds(state.trusted.map((t) => t.exe));
+}
+
+/** Removes a program from the trusted list (from Settings). */
+async function untrustProgram(exe: string, name: string) {
+  await runAction({ id: "trust", label: "", exe, name, on: false });
+}
+
 /** Lets a program back on the network (from Settings). */
 function unblockProgram(exe: string, name: string) {
   return runAction(unblockAction(exe, name));
@@ -740,12 +846,17 @@ function unblockProgram(exe: string, name: string) {
 // ---------------------------------------------------------------------------------------------
 // Events
 
+function goTo(screen: Screen) {
+  state.screen = screen;
+  if (screen === "checkup" && !state.facts) void loadFacts();
+  if (screen === "history") void loadHistory();
+  render();
+}
+
 $("nav").addEventListener("click", (e) => {
   const row = (e.target as HTMLElement).closest<HTMLElement>(".folder-row");
   if (!row) return;
-  state.screen = row.dataset.screen as Screen;
-  if (state.screen === "checkup" && !state.facts) void loadFacts();
-  render();
+  goTo(row.dataset.screen as Screen);
 });
 
 listEl.addEventListener("click", (e) => {
@@ -803,12 +914,24 @@ $("tb-editor").addEventListener("click", (e) => {
       state.alerts = [];
       render();
     });
+  } else if (b.id === "tb-clear-history") {
+    void confirmDialog("Clear the whole history?", "Everything Wolfman Security recorded about which program connected where is deleted, for all days. New connections are recorded again from now on.", "Clear History", true).then(async (ok) => {
+      if (!ok) return;
+      await api.clearHistory();
+      await loadHistory();
+    });
   }
 });
 $("tb-editor").addEventListener("change", (e) => {
   const t = e.target as HTMLInputElement;
   if (t.id === "tg-local") state.showLocal = t.checked;
   if (t.id === "tg-temp") state.showTemporary = t.checked;
+  if (t.id === "tb-day") {
+    state.historyDay = t.value;
+    state.history = null;
+    state.selected.history = null;
+    void loadHistory();
+  }
   render();
 });
 
@@ -836,7 +959,7 @@ detailEl.addEventListener("click", async (e) => {
 });
 
 $("btn-theme").addEventListener("click", () => toggleTheme());
-const settings = () => openSettings(prefs, () => void poll(), unblockProgram);
+const settings = () => openSettings(prefs, () => void poll(), unblockProgram, untrustProgram);
 $("btn-settings").addEventListener("click", settings);
 
 document.addEventListener("keydown", (e) => {
@@ -850,19 +973,9 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     filterEl.focus();
     filterEl.select();
-  } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
-    state.screen = "connections";
-    render();
-  } else if ((e.ctrlKey || e.metaKey) && e.key === "2") {
-    state.screen = "doors";
-    render();
-  } else if ((e.ctrlKey || e.metaKey) && (e.key === "3" || e.key === "4")) {
-    state.screen = e.key === "3" ? "usage" : "alerts";
-    render();
-  } else if ((e.ctrlKey || e.metaKey) && e.key === "5") {
-    state.screen = "checkup";
-    if (!state.facts) void loadFacts();
-    render();
+  } else if ((e.ctrlKey || e.metaKey) && /^[1-6]$/.test(e.key)) {
+    e.preventDefault();
+    goTo(SCREENS[Number(e.key) - 1]);
   }
 });
 
@@ -882,6 +995,6 @@ window.setInterval(() => {
 initTheme(() => render());
 void initAccent({ get: () => api.getPref("accent"), set: (v) => api.setPref("accent", v) });
 render();
-void poll();
+void loadTrusted().then(() => poll());
 void loadFacts();
 requestAnimationFrame(() => document.body.classList.add("ready"));

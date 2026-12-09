@@ -1,6 +1,7 @@
 pub mod blocklist;
 pub mod elevated;
 pub mod fixes;
+pub mod history;
 pub mod monitor;
 pub mod names;
 pub mod scan;
@@ -231,6 +232,31 @@ fn usage(state: State<'_, AppState>, days: u32) -> monitor::UsageView {
 }
 
 #[tauri::command]
+fn history(state: State<'_, AppState>, day: String) -> Vec<history::Entry> {
+    state.monitor.history(&day)
+}
+
+#[tauri::command]
+fn history_days(state: State<'_, AppState>) -> Vec<String> {
+    state.monitor.history_days()
+}
+
+#[tauri::command]
+fn history_clear(state: State<'_, AppState>) {
+    state.monitor.clear_history()
+}
+
+#[tauri::command]
+fn trusted(state: State<'_, AppState>) -> Vec<monitor::Trusted> {
+    state.monitor.trusted()
+}
+
+#[tauri::command]
+fn set_trusted(state: State<'_, AppState>, exe: String, name: String, on: bool) {
+    state.monitor.set_trusted(&exe, &name, on)
+}
+
+#[tauri::command]
 fn alerts(state: State<'_, AppState>) -> Vec<monitor::Alert> {
     state.monitor.alerts()
 }
@@ -384,6 +410,11 @@ pub fn run() {
             get_pref,
             set_pref,
             usage,
+            history,
+            history_days,
+            history_clear,
+            trusted,
+            set_trusted,
             alerts,
             alerts_mark_seen,
             alerts_clear,

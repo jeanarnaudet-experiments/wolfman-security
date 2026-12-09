@@ -16,6 +16,7 @@ export function suspiciousPath(exe: string | null): boolean {
 }
 
 export function alertLevel(a: Alert): Level {
+  if (alertProgram(a).trusted) return "ok";
   if (suspiciousPath(a.exe)) return "bad";
   if (a.kind === "door") {
     const risk = servicePort(a.proto ?? "tcp", a.port ?? 0)?.risk ?? "medium";

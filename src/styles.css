@@ -851,7 +851,12 @@ input { font: inherit; color: inherit; }
 .us-summary .ch-day { font-size: 12.5px; }
 
 /* Fixes and blocked programs */
-.st-blocked .st-brow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.st-blocked .st-brow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 0.5px solid var(--hairline); }
 .st-blocked .st-brow:last-child { border-bottom: none; }
 .st-blocked .st-brow .st-hint { margin: 2px 0 0; word-break: break-all; }
 .st-hint.warn { color: var(--warn); }
+.tb-select {
+  height: 28px; padding: 0 6px; border-radius: 7px; border: 0.5px solid var(--hairline);
+  background: var(--field-bg); color: var(--text); font: inherit; font-size: 13px;
+}
+.tb-select:focus { outline: 2px solid var(--accent); outline-offset: 0; }

@@ -8,6 +8,9 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **Connections**: which programs are talking to the internet or your home network right now, who is on
   the other end (Google, Mozilla, a device at home…), whether the conversation is encrypted, and whether
   someone else started it. Connections that just ended stay visible for two minutes.
+- **History**: what connected where, day by day and hour by hour, so you can look back at last night.
+  Repeated connections from a program to the same place within ten minutes are one line with a count.
+  Kept 30 days in `~/.local/share/com.wolfman.security/history/`, only on this computer.
 - **Open Doors**: every port a program is waiting on, which program it is, whether only this computer
   or other computers too can reach it, whether the firewall stops them, and what to do about it.
 - **Data Usage**: how much each program received and sent today, in the last 7 and 30 days, with a
@@ -18,6 +21,12 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **Checkup**: firewall, updates, automatic updates, remote login (SSH), risky open doors, automatic
   login, screen lock and disk encryption, each with what it means and how to fix it, and a button that
   fixes it where that's safe (see below).
+
+## Trusted programs
+
+**Mark as Trusted** (on Connections, History, Alerts and Open Doors) tells Wolfman Security a program is
+known and OK: it stops being flagged as unknown, raises no more alerts, and its connections count as fine.
+Doors and incoming connections are still checked. Settings lists trusted programs to remove them.
 
 ## In the background
 

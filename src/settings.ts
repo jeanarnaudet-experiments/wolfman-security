@@ -28,7 +28,12 @@ function savePrefs(p: Prefs) {
 
 let open: Dialog | null = null;
 
-export function openSettings(prefs: Prefs, onChange: () => void, onUnblock: (exe: string, name: string) => Promise<void>) {
+export function openSettings(
+  prefs: Prefs,
+  onChange: () => void,
+  onUnblock: (exe: string, name: string) => Promise<void>,
+  onUntrust: (exe: string, name: string) => Promise<void>,
+) {
   if (open) return;
   const t = themeChoice();
   open = openDialog(
@@ -68,6 +73,11 @@ export function openSettings(prefs: Prefs, onChange: () => void, onUnblock: (exe
        <label class="st-check"><input type="checkbox" data-pref="alerts_programs" /> Tell me when a program uses the network for the first time</label>
        <label class="st-check"><input type="checkbox" data-pref="alerts_doors" /> Tell me when a new door opens to other computers</label>
        <div class="st-hint">Alerts appear as desktop notifications and in the Alerts list. Programs and doors that were already there when Wolfman Security first ran are treated as known.</div>
+     </section>
+     <section class="st-section">
+       <h3>Trusted Programs</h3>
+       <div id="st-trusted" class="st-blocked"></div>
+       <div class="st-hint">Trusted programs raise no alerts and aren't flagged as unknown. To add one, open it on any screen and click "Mark as Trusted". Doors and incoming connections are still checked.</div>
      </section>
      <section class="st-section">
        <h3>Blocked Programs</h3>
@@ -141,6 +151,27 @@ export function openSettings(prefs: Prefs, onChange: () => void, onUnblock: (exe
     );
   };
   void showBlocked();
+  const trustedEl = body.querySelector<HTMLElement>("#st-trusted")!;
+  const showTrusted = async () => {
+    const list = await api.trusted().catch(() => null);
+    if (!list) return;
+    trustedEl.innerHTML = list.length
+      ? list
+          .map(
+            (t, i) =>
+              `<div class="st-brow"><div><b>${esc(t.name)}</b><div class="st-hint">${esc(t.exe)}</div></div><button class="btn" data-untrust="${i}">Remove</button></div>`,
+          )
+          .join("")
+      : `<div class="st-hint" style="margin-top:0">No program is marked as trusted yet.</div>`;
+    trustedEl.querySelectorAll<HTMLElement>("[data-untrust]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const t = list[Number(btn.dataset.untrust)];
+        await onUntrust(t.exe, t.name);
+        void showTrusted();
+      }),
+    );
+  };
+  void showTrusted();
 }
 
 const CHECK = `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6.3l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;

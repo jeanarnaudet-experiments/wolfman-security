@@ -1,6 +1,6 @@
 // Example data for working on the screens in a plain browser (npm run dev), without the desktop app.
 
-import type { AdminStatus, Alert, Facts, NetView, Sock, Usage, UsageView } from "./api";
+import type { AdminStatus, Alert, Facts, HistoryEntry, NetView, Sock, Usage, UsageView } from "./api";
 
 function sock(p: Partial<Sock>): Sock {
   return {
@@ -105,4 +105,32 @@ export function demoAlerts(): Alert[] {
     { id: 1, time: Date.now() - 26 * 3600_000, kind: "program", process: "xmrig", exe: "/tmp/.x/xmrig", app_name: null, user: "you", uid: 1000, proto: "tcp", port: 3333, remote_ip: "198.51.100.7", remote_host: null, remote_scope: "internet", seen: true },
   ];
   return alertsDemo;
+}
+
+/** A made-up day of history (null: today). Yesterday includes some activity in the night. */
+export function demoHistory(day: string | null): HistoryEntry[] {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const base = new Date(now);
+  if (day && day !== today) base.setDate(base.getDate() - 1);
+  base.setHours(0, 0, 0, 0);
+  const at = (h: number, m: number) => base.getTime() + (h * 60 + m) * 60_000;
+  const e = (p: Partial<HistoryEntry>): HistoryEntry => ({
+    first: 0, last: 0, count: 1, process: null, exe: null, app_name: null, user: "you", uid: 1000, dir: "out", proto: "tcp",
+    remote_ip: "0.0.0.0", remote_host: null, scope: "internet", port: 443, ...p,
+  });
+  const ff = { process: "firefox-bin", exe: "/usr/lib/firefox/firefox-bin", app_name: "Firefox" };
+  const list = [
+    e({ ...ff, first: at(8, 2), last: at(8, 48), count: 37, remote_ip: "142.250.74.14", remote_host: "fra16s52-in-f14.1e100.net" }),
+    e({ ...ff, first: at(9, 10), last: at(9, 12), count: 2, remote_ip: "93.184.215.14", remote_host: "example.org", port: 80 }),
+    e({ process: "thunderbird", exe: "/usr/lib/thunderbird/thunderbird", app_name: "Thunderbird", first: at(7, 30), last: at(11, 0), count: 12, remote_ip: "52.97.146.162", remote_host: "outlook.office365.com", port: 993 }),
+    e({ process: "warpinator", exe: "/usr/bin/warpinator", app_name: "Warpinator", first: at(10, 5), last: at(10, 6), remote_ip: "192.168.1.31", remote_host: "pixel-7.lan", scope: "lan", port: 42000 }),
+    e({ process: null, exe: null, user: "root", uid: 0, first: at(6, 0), last: at(6, 1), count: 3, remote_ip: "151.101.2.132", remote_host: "deb.debian.org", port: 80 }),
+  ];
+  if (day && day !== today)
+    list.push(
+      e({ process: "syncd", exe: "/home/you/.local/share/.syncd/syncd", first: at(2, 14), last: at(3, 40), count: 54, remote_ip: "198.51.100.7", port: 4444 }),
+      e({ dir: "in", process: "sshd", exe: "/usr/sbin/sshd", user: "root", uid: 0, first: at(3, 2), last: at(3, 3), count: 6, remote_ip: "203.0.113.50", port: 22 }),
+    );
+  return list.filter((x) => x.first <= Date.now()).sort((a, b) => b.last - a.last);
 }

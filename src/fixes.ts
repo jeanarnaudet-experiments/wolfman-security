@@ -9,6 +9,15 @@ import type { Door } from "./knowledge";
 export type Action =
   | { id: "open-updater" | "show-everything" | "screen-lock"; label: string }
   | {
+      id: "trust";
+      label: string;
+      /** The program's file (or process name), as the trusted list knows it. */
+      exe: string;
+      name: string;
+      on: boolean;
+      secondary?: boolean;
+    }
+  | {
       id: "fix";
       label: string;
       /** The change for the fix helper, e.g. ["close-door", "445", "tcp"]. */
@@ -136,4 +145,10 @@ export function unblockAction(exe: string, name: string): Action {
     confirm: `${name} can reach the internet again once you close it and open it again.`,
     button: "Allow",
   };
+}
+
+/** "Mark as Trusted" / "Remove from Trusted" for a program we can name. */
+export function trustAction(p: { trustId: string | null; trusted: boolean; name: string; visible: boolean }): Action[] {
+  if (!p.visible || !p.trustId) return [];
+  return [{ id: "trust", label: p.trusted ? "Remove from Trusted" : "Mark as Trusted", exe: p.trustId, name: p.name, on: !p.trusted, secondary: true }];
 }

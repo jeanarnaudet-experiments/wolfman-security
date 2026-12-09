@@ -3,9 +3,11 @@
 //! - counts how much each program sends and receives (TCP byte counters the kernel keeps for every
 //!   socket, read with `ss`), and saves the totals per day;
 //! - notices a program using the network for the first time ever, and a new door (port) that other
-//!   computers can reach, and shows a desktop notification for each.
+//!   computers can reach, and shows a desktop notification for each (not for trusted programs);
+//! - keeps the history of what connected where (see history.rs).
 
 use crate::elevated::Elevated;
+use crate::history::{self, History};
 use crate::{names, scan, scope};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -83,8 +85,20 @@ struct AlertFile {
     seeded: bool,
 }
 
+/// A program the user marked as known and OK.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Trusted {
+    /// The program file, e.g. /usr/bin/syncthing (or the process name when the file is unknown).
+    pub exe: String,
+    pub name: String,
+    pub since: u64,
+}
+
 struct State {
     usage: UsageFile,
+    history: History,
+    trusted: Vec<Trusted>,
+    trusted_path: PathBuf,
     alerts: AlertFile,
     usage_path: PathBuf,
     alerts_path: PathBuf,
@@ -192,12 +206,16 @@ impl Monitor {
     pub fn new(dir: &std::path::Path) -> Self {
         let usage_path = dir.join("usage.json");
         let alerts_path = dir.join("alerts.json");
+        let trusted_path = dir.join("trusted.json");
         let mut usage: UsageFile = load(&usage_path);
         if usage.since == 0 {
             usage.since = scan::now_ms();
         }
         Monitor(Arc::new(Mutex::new(State {
             usage,
+            history: History::new(dir),
+            trusted: load(&trusted_path),
+            trusted_path,
             alerts: load(&alerts_path),
             usage_path,
             alerts_path,
@@ -284,8 +302,11 @@ impl Monitor {
         }
         g.first_round = false;
 
-        // --- alerts
+        // --- history
         let now = scan::now_ms();
+        g.history.record(snap, now, resolver);
+
+        // --- alerts
         let seeding = !g.alerts.seeded;
         let mut raised = Vec::new();
         for s in &snap.sockets {
@@ -301,7 +322,7 @@ impl Monitor {
                 }
                 g.alerts.known_doors.insert(key, now);
                 g.dirty = true;
-                if !seeding {
+                if !seeding && !is_trusted(&g.trusted, s) {
                     raised.push(make_alert(&mut g.alerts, "door", s, now, None));
                 }
             } else if s.state == "established" || s.state == "connecting" {
@@ -319,7 +340,7 @@ impl Monitor {
                 }
                 g.alerts.known_programs.insert(key, now);
                 g.dirty = true;
-                if !seeding {
+                if !seeding && !is_trusted(&g.trusted, s) {
                     let host = resolver.lookup(s.remote_ip);
                     raised.push(make_alert(&mut g.alerts, "program", s, now, host));
                 }
@@ -345,6 +366,35 @@ impl Monitor {
             save(&g.alerts_path, &g.alerts);
             g.dirty = false;
         }
+        g.history.save();
+    }
+
+    pub fn history(&self, day: &str) -> Vec<history::Entry> {
+        self.0.lock().unwrap().history.day(day)
+    }
+
+    pub fn history_days(&self) -> Vec<String> {
+        self.0.lock().unwrap().history.days()
+    }
+
+    pub fn clear_history(&self) {
+        self.0.lock().unwrap().history.clear();
+    }
+
+    pub fn trusted(&self) -> Vec<Trusted> {
+        self.0.lock().unwrap().trusted.clone()
+    }
+
+    /// Marks a program as trusted (or not). Saved right away.
+    pub fn set_trusted(&self, exe: &str, name: &str, on: bool) {
+        let mut g = self.0.lock().unwrap();
+        g.trusted.retain(|t| t.exe != exe);
+        if on {
+            let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+            g.trusted.push(Trusted { exe: exe.to_string(), name, since: scan::now_ms() });
+            g.trusted.sort_by_key(|t| t.name.to_lowercase());
+        }
+        save(&g.trusted_path, &g.trusted);
     }
 
     /// The last `days` days (oldest first), including days without traffic.
@@ -414,6 +464,11 @@ fn make_alert(f: &mut AlertFile, kind: &str, s: &scan::Socket, now: u64, host: O
         remote_scope: (!door).then(|| scope(&s.remote_ip).to_string()),
         seen: false,
     }
+}
+
+fn is_trusted(list: &[Trusted], s: &scan::Socket) -> bool {
+    let id = s.exe.as_deref().or(s.process.as_deref());
+    id.is_some_and(|id| list.iter().any(|t| t.exe == id))
 }
 
 /// The name to show in a notification: the menu name, else the process name.
@@ -492,8 +547,12 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
         m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000)]), &r);
         let new = sock("spotify", 2, "established", "35.186.224.25", 40001);
         let door = sock("node", 3, "listen", "0.0.0.0", 3000);
-        let alerts = m.round(&snap(vec![ff.clone(), new, door]), Some(&[ss(1, 700, 10000), ss(2, 50, 4000)]), &r);
+        m.set_trusted("/usr/bin/syncthing", "Syncthing", true);
+        let trusted = sock("syncthing", 4, "established", "51.15.1.1", 40002);
+        let alerts = m.round(&snap(vec![ff.clone(), new, door, trusted]), Some(&[ss(1, 700, 10000), ss(2, 50, 4000)]), &r);
         assert_eq!(alerts.len(), 2);
+        assert_eq!(m.trusted().len(), 1);
+        assert_eq!(m.history(&today()).len(), 3); // firefox, spotify and syncthing (trusted programs are still in the history)
         assert_eq!(alerts.iter().filter(|a| a.kind == "program").count(), 1);
         assert_eq!(alerts.iter().find(|a| a.kind == "door").unwrap().port, Some(3000));
 

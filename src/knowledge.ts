@@ -106,6 +106,17 @@ export interface ProgramInfo {
   what: string;
   /** False when the owner was hidden from us (another user's program, normally a system service). */
   visible: boolean;
+  /** What the trusted list knows it by (its program file, else its process name); null when hidden. */
+  trustId: string | null;
+  /** The user marked it as known and OK. */
+  trusted: boolean;
+}
+
+/** Programs the user marked as known and OK (by program file, or process name). */
+let trustedIds = new Set<string>();
+
+export function setTrustedIds(ids: string[]) {
+  trustedIds = new Set(ids);
 }
 
 /** The base name of the program file of a socket's process. */
@@ -131,8 +142,12 @@ export function programInfo(s: Pick<Sock, "process" | "exe" | "cmdline" | "app_n
         ? "a program that belongs to the system, not to you. Linux hides other accounts' programs from normal users. Click \"Show everything\" to see which program it is."
         : `a program run by another account (${s.user}). Click "Show everything" to see which program it is.`,
       visible: false,
+      trustId: null,
+      trusted: false,
     };
   }
+  const trustId = s.exe ?? s.process;
+  const trusted = trustedIds.has(trustId);
   const base = exeBase(s);
   const known = PROGRAMS[s.process] ?? (base ? PROGRAMS[base] : undefined);
   const key = `p:${s.process}:${s.exe ?? ""}`;
@@ -143,14 +158,19 @@ export function programInfo(s: Pick<Sock, "process" | "exe" | "cmdline" | "app_n
       if (script) name = `${name} (${script})`;
     }
     // one entry per program people know, even if it runs as several processes (claude, claude-desktop)
-    return { key: `n:${name}`, name, what: known.what, visible: true };
+    return { key: `n:${name}`, name, what: known.what, visible: true, trustId, trusted };
   }
-  if (s.app_name) return { key: `n:${s.app_name}`, name: s.app_name, what: `the program "${s.app_name}" from your application menu.`, visible: true };
+  if (s.app_name)
+    return { key: `n:${s.app_name}`, name: s.app_name, what: `the program "${s.app_name}" from your application menu.`, visible: true, trustId, trusted };
   return {
     key,
     name: s.process,
-    what: `a program called "${s.process}"${s.exe ? ` (${s.exe})` : ""}. Wolfman Security doesn't know it. If you don't recognize it, search for its name online.`,
+    what: trusted
+      ? `a program called "${s.process}"${s.exe ? ` (${s.exe})` : ""}, which you marked as trusted.`
+      : `a program called "${s.process}"${s.exe ? ` (${s.exe})` : ""}. Wolfman Security doesn't know it. If you don't recognize it, search for its name online, or mark it as trusted if you know it's fine.`,
     visible: true,
+    trustId,
+    trusted,
   };
 }
 
@@ -385,7 +405,8 @@ export function connections(sockets: Sock[]): Conn[] {
       sentence = `${who} is connected to this computer through its "${service.name}" door (port ${s.local_port}).`;
     } else {
       sentence = `${program.name} is ${s.state === "connecting" ? "trying to reach" : "talking to"} ${where} using ${service.name}.`;
-      if (s.remote_scope === "internet" && service.encrypted === false && s.remote_port !== 53) level = "warn";
+      if (program.trusted) level = "ok";
+      else if (s.remote_scope === "internet" && service.encrypted === false && s.remote_port !== 53) level = "warn";
       else if (!program.visible && s.remote_scope === "internet") level = "info";
     }
     out.push({
@@ -483,7 +504,9 @@ export function doors(sockets: Sock[], fw: Firewall): Door[] {
       headline = "Open, but your firewall keeps other computers out.";
       level = service?.risk === "high" ? "info" : "ok";
     } else {
-      const risk = service?.risk ?? "medium";
+      // a program the user trusts, on a door Wolfman Security has no special warning for
+      const trustedOnly = !service && programs.length > 0 && programs.every((p) => p.trusted);
+      const risk = service?.risk ?? (trustedOnly ? "low" : "medium");
       level = risk === "high" ? "bad" : risk === "medium" ? "warn" : "info";
       headline =
         firewall === "allowed" ? "Other computers can reach it: your firewall lets them in."

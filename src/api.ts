@@ -2,7 +2,7 @@
 // stands in, so the screens can be worked on without the desktop shell.
 
 import { invoke } from "@tauri-apps/api/core";
-import { demoAlerts, demoFacts, demoNet, demoUsage } from "./demo";
+import { demoAlerts, demoFacts, demoHistory, demoNet, demoUsage } from "./demo";
 
 export type Scope = "loopback" | "lan" | "internet" | "multicast" | "none";
 
@@ -113,6 +113,35 @@ export interface BlockView {
 
 let demoBlocked: BlockedProgram[] = [];
 
+export interface TrustedProgram {
+  /** Program file (or process name when the file isn't known). */
+  exe: string;
+  name: string;
+  since: number;
+}
+
+let demoTrusted: TrustedProgram[] = [];
+
+/** One line of the history: a program talking to one place, possibly many times in a row. */
+export interface HistoryEntry {
+  first: number;
+  last: number;
+  count: number;
+  process: string | null;
+  exe: string | null;
+  app_name: string | null;
+  user: string;
+  uid: number;
+  /** "out": this program started it; "in": another computer connected to this one. */
+  dir: "out" | "in";
+  proto: "tcp" | "udp";
+  remote_ip: string;
+  remote_host: string | null;
+  scope: "internet" | "lan";
+  /** The other side's port for "out", this computer's door for "in". */
+  port: number;
+}
+
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
 let demoAdmin: AdminStatus = { state: "off", message: null, helper_problem: null };
@@ -142,6 +171,17 @@ export const api = {
     return Promise.resolve("Done (demo).");
   },
   screenLockOn: (): Promise<void> => (isTauri ? invoke("screen_lock_on") : Promise.resolve()),
+  trusted: (): Promise<TrustedProgram[]> => (isTauri ? invoke("trusted") : Promise.resolve(demoTrusted)),
+  setTrusted: (exe: string, name: string, on: boolean): Promise<void> => {
+    if (isTauri) return invoke("set_trusted", { exe, name, on });
+    demoTrusted = demoTrusted.filter((t) => t.exe !== exe);
+    if (on) demoTrusted.push({ exe, name, since: Date.now() });
+    return Promise.resolve();
+  },
+  /** Everything recorded on one day ("2026-12-10"), newest first. */
+  history: (day: string): Promise<HistoryEntry[]> => (isTauri ? invoke("history", { day }) : Promise.resolve(demoHistory(day))),
+  historyDays: (): Promise<string[]> => (isTauri ? invoke("history_days") : Promise.resolve([dayKey(new Date()), dayKey(new Date(Date.now() - 86_400_000))])),
+  clearHistory: (): Promise<void> => (isTauri ? invoke("history_clear") : Promise.resolve()),
   blocked: (): Promise<BlockView> => (isTauri ? invoke("blocked") : Promise.resolve({ programs: demoBlocked, problem: null })),
   blockRefusal: (exe: string): Promise<string | null> => (isTauri ? invoke("block_refusal", { exe }) : Promise.resolve(null)),
   openUpdater: (): Promise<void> => (isTauri ? invoke("open_updater") : Promise.resolve()),
@@ -168,3 +208,8 @@ export const api = {
     return Promise.resolve();
   },
 };
+
+/** "2026-12-10" for a local date. */
+export function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
