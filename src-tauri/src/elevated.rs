@@ -19,6 +19,9 @@ const PKEXEC: &str = "/usr/bin/pkexec";
 pub struct Report {
     pub snapshot: Snapshot,
     pub firewall: Option<String>,
+    /// `ss -tinHep` as root (older helpers don't send it).
+    #[serde(default)]
+    pub counters: Option<String>,
 }
 
 #[derive(Serialize, Clone)]

@@ -136,8 +136,8 @@ export function programInfo(s: Pick<Sock, "process" | "exe" | "cmdline" | "app_n
   if (!s.process && s.user === "_apt") {
     // apt downloads updates under its own account, in short connections that end quickly
     return {
-      key: "n:Software updates (apt)",
-      name: "Software updates (apt)",
+      key: "n:Software downloader (APT)",
+      name: "Software downloader (APT)",
       what: "the system's package downloader. It fetches software updates and programs you install, from the servers of your Linux distribution.",
       visible: false,
       trustId: null,

@@ -104,6 +104,9 @@ struct State {
     alerts_path: PathBuf,
     /// Last byte counters per socket (inode) → (sent, received).
     prev: HashMap<u64, (u64, u64)>,
+    /// The program behind each socket, remembered while the socket lives: a connection still sends
+    /// its last bytes after the program has let go of it, and those should count for the program.
+    owners: HashMap<u64, (Option<String>, Option<String>)>,
     first_round: bool,
     dirty: bool,
 }
@@ -242,6 +245,7 @@ impl Monitor {
             usage_path,
             alerts_path,
             prev: HashMap::new(),
+            owners: HashMap::new(),
             first_round: true,
             dirty: true,
         })))
@@ -252,8 +256,10 @@ impl Monitor {
         std::thread::spawn(move || {
             let mut last_save = Instant::now();
             loop {
-                let snap = elevated.latest().map(|r| r.snapshot).unwrap_or_else(scan::snapshot);
-                let counters = read_ss();
+                let latest = elevated.latest();
+                // with admin rights the helper reads the counters as root, so system programs get names too
+                let counters = latest.as_ref().and_then(|r| r.counters.as_deref()).map(parse_ss).or_else(read_ss);
+                let snap = latest.map(|r| r.snapshot).unwrap_or_else(scan::snapshot);
                 let new_alerts = me.round(&snap, counters.as_deref(), &resolver);
                 if !new_alerts.is_empty() {
                     let _ = app.emit("alerts-changed", ());
@@ -283,8 +289,19 @@ impl Monitor {
             let day = today();
             let mut seen = HashMap::new();
             let first = g.first_round;
+            let mut owners = HashMap::new();
             for c in counters {
                 seen.insert(c.inode, (c.sent, c.recv));
+                // who owns it: the snapshot, else ss's own answer, else what we saw earlier
+                let owner_now = by_inode.get(&c.inode).filter(|s| s.process.is_some()).map(|s| (s.process.clone(), s.exe.clone())).or_else(|| {
+                    let name = c.process.clone()?;
+                    let exe = c.pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok()).map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string());
+                    Some((Some(name), exe))
+                });
+                let owner = owner_now.or_else(|| g.owners.get(&c.inode).cloned());
+                if let Some(o) = &owner {
+                    owners.insert(c.inode, o.clone());
+                }
                 if scope(&c.remote) == "loopback" || scope(&c.local) == "loopback" {
                     continue; // programs talking to each other inside the computer
                 }
@@ -299,13 +316,7 @@ impl Monitor {
                 if ds == 0 && dr == 0 {
                     continue;
                 }
-                let owner = by_inode.get(&c.inode);
-                // not in the snapshot (opened or closed between the two looks): ask ss's own answer
-                let process = owner.and_then(|s| s.process.clone()).or_else(|| c.process.clone());
-                let exe = owner.and_then(|s| s.exe.clone()).or_else(|| {
-                    let pid = c.pid?;
-                    std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
-                });
+                let (process, exe) = owner.unwrap_or((None, None));
                 let key = program_key(process.as_deref(), exe.as_deref(), c.uid);
                 let entry = g.usage.days.entry(day.clone()).or_default().entry(key).or_insert_with(|| Usage {
                     app_name: names::app_name(process.as_deref(), exe.as_deref()),
@@ -321,6 +332,7 @@ impl Monitor {
                 g.dirty = true;
             }
             g.prev = seen;
+            g.owners = owners;
             while g.usage.days.len() > KEEP_DAYS {
                 let oldest = g.usage.days.keys().next().cloned().unwrap();
                 g.usage.days.remove(&oldest);
@@ -594,6 +606,12 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
         assert_eq!(m.alerts().len(), 2);
         m.mark_seen(None);
         assert!(m.alerts().iter().all(|a| a.seen));
+
+        // spotify lets go of its socket (gone from the snapshot), which still gets its last bytes
+        m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000), ss(2, 60, 5000)]), &r);
+        let s = m.usage(1).days[0].programs.iter().find(|x| x.process.as_deref() == Some("spotify")).cloned().unwrap();
+        assert_eq!((s.sent, s.recv), (60, 5000));
+        assert!(m.usage(1).days[0].programs.iter().all(|x| x.process.is_some()));
 
         // saved and read back
         m.save();

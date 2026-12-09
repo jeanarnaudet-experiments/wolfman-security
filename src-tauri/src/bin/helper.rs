@@ -2,7 +2,7 @@
 //!
 //! It is started by the app through `pkexec` when the user clicks "Show everything", after they
 //! typed their password in the system's own prompt. It only READS: the list of network sockets,
-//! which program owns each one, and the firewall's status. It changes nothing, writes no files,
+//! which program owns each one, their byte counters (`ss`), and the firewall's status. It changes nothing, writes no files,
 //! takes no input except the word on its command line, and exits as soon as the app closes the
 //! pipe to it (or after four hours at most).
 //!
@@ -25,6 +25,21 @@ struct Report {
     snapshot: scan::Snapshot,
     /// Output of `ufw status verbose`, when ufw is installed.
     firewall: Option<String>,
+    /// Output of `ss -tinHep state connected`: byte counters together with each socket's program,
+    /// read in the same instant, so even very short connections get a name.
+    counters: Option<String>,
+}
+
+fn counters() -> Option<String> {
+    let out = Command::new("/usr/bin/ss")
+        .args(["-tinHep", "state", "connected"])
+        .env_clear()
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn firewall_status() -> Option<String> {
@@ -46,7 +61,7 @@ fn firewall_status() -> Option<String> {
 }
 
 fn print_report(firewall: &Option<String>) {
-    let report = Report { snapshot: scan::snapshot(), firewall: firewall.clone() };
+    let report = Report { snapshot: scan::snapshot(), firewall: firewall.clone(), counters: counters() };
     let mut out = std::io::stdout().lock();
     let line = serde_json::to_string(&report).unwrap_or_default();
     // the app went away: nothing left to do

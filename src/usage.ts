@@ -26,13 +26,28 @@ export type Range = "today" | "week" | "month";
 
 const sum = (xs: DayTotal[]) => xs.reduce((a, d) => ({ sent: a.sent + d.sent, recv: a.recv + d.recv }), { sent: 0, recv: 0 });
 
+/**
+ * The program for a usage entry. Traffic counted without a program name isn't "hidden" any more once
+ * the user can see everything: it's connections Wolfman Security couldn't put a name to, so say that.
+ */
+function usageProgram(u: UsageView["days"][number]["programs"][number]): ProgramInfo {
+  const p = programInfo({ ...u, cmdline: null });
+  if (p.visible || u.process || p.key === "n:Software downloader (APT)") return p;
+  const sys = u.uid < 1000;
+  return {
+    ...p,
+    name: sys ? `Unnamed system connections (${u.user})` : `Unnamed connections (${u.user})`,
+    what: "traffic Wolfman Security counted but couldn't tie to a program.",
+  };
+}
+
 /** Groups the saved totals by program (as people know it) and adds up today, 7 and 30 days. */
 export function aggregate(view: UsageView): { programs: ProgUsage[]; totals: DayTotal[] } {
   const dates = view.days.map((d) => d.date);
   const byKey = new Map<string, ProgUsage>();
   view.days.forEach((day, i) => {
     for (const u of day.programs) {
-      const program = programInfo({ ...u, cmdline: null });
+      const program = usageProgram(u);
       let p = byKey.get(program.key);
       if (!p) {
         p = {
@@ -131,9 +146,9 @@ export function usageRemark(p: ProgUsage): string | null {
   if (w.sent > 500 * MB && w.sent > w.recv) {
     return `${p.program.name} sent out more than it received this week. That's normal for backup and cloud sync programs, video calls, and file sharing. If ${p.program.name} isn't one of those and you don't know why it uploads so much, it's worth looking into.`;
   }
-  if (p.program.key === "n:Software updates (apt)") return null;
+  if (p.program.key === "n:Software downloader (APT)") return null;
   if (!p.program.visible) {
-    return "This is traffic from system programs that Linux hides from you, usually software updates, the clock and name lookups. Click \"Show Everything\" to see them by name from now on.";
+    return `Why no name? Either this traffic was counted while system programs were hidden (before you clicked "Show Everything", or after it switched off again), or the connections were so short that the program had already let go of them when Wolfman Security looked. Usually it's name lookups, the clock, or a quick check for updates. Since the latest version, names are read together with the counts, so this should stay small.`;
   }
   return null;
 }
