@@ -10,6 +10,8 @@ export const icons = {
   connections: svg('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5s1.2-6.2 3.6-8.5z"/>', 17),
   doors: svg('<path d="M5.5 20.5V5a1.5 1.5 0 0 1 1.5-1.5h10A1.5 1.5 0 0 1 18.5 5v15.5"/><path d="M3.5 20.5h17"/><path d="M14.5 12.5v.1"/>', 17),
   checkup: svg('<path d="M9 4.5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-12a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="3.2" rx="1"/><path d="M8.8 13l2.2 2.2 4.2-4.4"/>', 17),
+  usage: svg('<path d="M4.5 20.5h15"/><rect x="6" y="11" width="3" height="7" rx="1"/><rect x="10.5" y="6" width="3" height="12" rx="1"/><rect x="15" y="13.5" width="3" height="4.5" rx="1"/>', 17),
+  bell: svg('<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>', 17),
   out: svg('<path d="M7 17L17 7M9 7h8v8"/>', 13),
   in: svg('<path d="M17 7L7 17M15 17H7V9"/>', 13),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>', 16),

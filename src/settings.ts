@@ -1,5 +1,6 @@
 // Settings: appearance (theme and accent colour, as in Wolfman Notes), privacy and refresh speed.
 
+import { api, isTauri } from "./api";
 import { PRESETS, currentAccent, hexToRgb, hsvToRgb, normalizeHex, rgbToHex, rgbToHsv, setAccent } from "./accent";
 import { openDialog, type Dialog } from "./dialogs";
 import { icons } from "./icons";
@@ -63,6 +64,19 @@ export function openSettings(prefs: Prefs, onChange: () => void) {
        <div class="st-hint">Names like "fra16s52-in-f14.1e100.net" help tell who is on the other end (here: Google). They are asked from the same name service your browser already uses, so nobody new learns anything. Switch this off if you'd rather see only numbers.</div>
      </section>
      <section class="st-section">
+       <h3>Alerts</h3>
+       <label class="st-check"><input type="checkbox" data-pref="alerts_programs" /> Tell me when a program uses the network for the first time</label>
+       <label class="st-check"><input type="checkbox" data-pref="alerts_doors" /> Tell me when a new door opens to other computers</label>
+       <div class="st-hint">Alerts appear as desktop notifications and in the Alerts list. Programs and doors that were already there when Wolfman Security first ran are treated as known.</div>
+     </section>
+     <section class="st-section">
+       <h3>In the Background</h3>
+       <label class="st-check"><input type="checkbox" data-pref="keep_running" /> Keep watching when I close the window</label>
+       <label class="st-check"><input type="checkbox" id="st-autostart" /> Start watching when I log in (in the panel, without a window)</label>
+       <div class="st-hint">Data usage is only counted and alerts only shown while Wolfman Security runs. When it runs in the background, a shield in the panel opens it again.</div>
+       ${isTauri ? `<div class="st-actions"><button class="btn" id="st-quit">Quit and Stop Watching</button></div>` : ""}
+     </section>
+     <section class="st-section">
        <h3>About</h3>
        <div class="st-hint" style="margin-top:0">Wolfman Security 0.1. It only looks: it never sends anything anywhere, and it changes your computer only when you click a fix and say yes.</div>
      </section>`,
@@ -89,6 +103,16 @@ export function openSettings(prefs: Prefs, onChange: () => void) {
     onChange();
   });
   wireAccent(body);
+  // settings the background watcher reads live in the app (Rust), not in the page
+  body.querySelectorAll<HTMLInputElement>("input[data-pref]").forEach(async (box) => {
+    const key = box.dataset.pref!;
+    box.checked = ((await api.getPref(key).catch(() => null)) ?? "1") === "1";
+    box.addEventListener("change", () => void api.setPref(key, box.checked ? "1" : "0"));
+  });
+  const auto = body.querySelector<HTMLInputElement>("#st-autostart")!;
+  void api.autostartEnabled().then((on) => (auto.checked = on));
+  auto.addEventListener("change", () => void api.setAutostart(auto.checked).catch(() => (auto.checked = !auto.checked)));
+  body.querySelector("#st-quit")?.addEventListener("click", () => void api.quit());
 }
 
 const CHECK = `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6.3l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;

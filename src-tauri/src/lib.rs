@@ -1,4 +1,5 @@
 pub mod elevated;
+pub mod monitor;
 pub mod names;
 pub mod scan;
 pub mod system;
@@ -7,14 +8,17 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use tauri::{Manager, State};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 
 struct AppState {
-    resolver: names::Resolver,
+    resolver: Arc<names::Resolver>,
     elevated: elevated::Elevated,
+    monitor: monitor::Monitor,
     prefs_path: PathBuf,
-    prefs: Mutex<HashMap<String, String>>,
+    prefs: monitor::Prefs,
 }
 
 /// Where another computer is, seen from here.
@@ -186,42 +190,161 @@ fn get_pref(state: State<'_, AppState>, key: String) -> Option<String> {
     state.prefs.lock().unwrap().get(&key).cloned()
 }
 
-#[tauri::command]
-fn set_pref(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
-    let mut p = state.prefs.lock().unwrap();
-    p.insert(key, value);
-    let json = serde_json::to_string_pretty(&*p).map_err(|e| e.to_string())?;
+fn save_prefs(state: &AppState) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(&*state.prefs.lock().unwrap()).map_err(|e| e.to_string())?;
     let tmp = state.prefs_path.with_extension("tmp");
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &state.prefs_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_pref(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    state.prefs.lock().unwrap().insert(key, value);
+    save_prefs(&state)
+}
+
+#[tauri::command]
+fn usage(state: State<'_, AppState>, days: u32) -> monitor::UsageView {
+    state.monitor.usage(days.min(62))
+}
+
+#[tauri::command]
+fn alerts(state: State<'_, AppState>) -> Vec<monitor::Alert> {
+    state.monitor.alerts()
+}
+
+#[tauri::command]
+fn alerts_mark_seen(state: State<'_, AppState>, ids: Option<Vec<u64>>) {
+    state.monitor.mark_seen(ids);
+}
+
+#[tauri::command]
+fn alerts_clear(state: State<'_, AppState>) {
+    state.monitor.clear_alerts();
+}
+
+fn autostart_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("autostart").join("com.wolfman.security.desktop"))
+}
+
+#[tauri::command]
+fn autostart_enabled() -> bool {
+    autostart_file().map(|f| f.exists()).unwrap_or(false)
+}
+
+/// Start (hidden, in the panel) when the user logs in, or stop doing so.
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    let f = autostart_file().ok_or("No home folder")?;
+    if !on {
+        if f.exists() {
+            std::fs::remove_file(&f).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Wolfman Security\nComment=Keeps an eye on your network in the background\nExec=\"{}\" --background\nIcon=wolfman-security\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exe.display()
+    );
+    std::fs::write(&f, text).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Wolfman Security", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit (stop watching)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Wolfman Security")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 pub fn run() {
     let mut builder = tauri::Builder::default();
     if std::env::var_os("WOLFMAN_SECURITY_MULTI").is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
     }
     builder
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&dir)?;
+            let data = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data)?;
             let prefs_path = dir.join("settings.json");
-            let prefs = std::fs::read_to_string(&prefs_path)
+            let prefs: HashMap<String, String> = std::fs::read_to_string(&prefs_path)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
-            app.manage(AppState {
-                resolver: names::Resolver::new(),
-                elevated: elevated::Elevated::default(),
-                prefs_path,
-                prefs: Mutex::new(prefs),
-            });
+            let prefs = Arc::new(Mutex::new(prefs));
+            let resolver = Arc::new(names::Resolver::new());
+            let elevated = elevated::Elevated::default();
+            let monitor = monitor::Monitor::new(&data);
+            monitor.start(app.handle().clone(), elevated.clone(), prefs.clone(), resolver.clone());
+            app.manage(AppState { resolver, elevated, monitor, prefs_path, prefs });
+            if let Err(e) = setup_tray(app.handle()) {
+                eprintln!("no panel icon: {e}");
+            }
+            // started at login: stay in the panel until asked
+            if !std::env::args().any(|a| a == "--background") {
+                show_main(app.handle());
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let Some(state) = app.try_state::<AppState>() else { return };
+                if !monitor::pref_on(&state.prefs, "keep_running", true) {
+                    return;
+                }
+                api.prevent_close();
+                let _ = window.hide();
+                let hinted = state.prefs.lock().unwrap().get("bg_hint").is_some();
+                if !hinted {
+                    state.prefs.lock().unwrap().insert("bg_hint".into(), "1".into());
+                    let _ = save_prefs(&state);
+                    use tauri_plugin_notification::NotificationExt;
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title("Wolfman Security keeps watching")
+                        .body("It counts data and warns you about new programs in the background. Click the shield in the panel to open it, or choose Quit there to stop.")
+                        .show();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             network_snapshot,
@@ -233,14 +356,22 @@ pub fn run() {
             open_updater,
             get_pref,
             set_pref,
+            usage,
+            alerts,
+            alerts_mark_seen,
+            alerts_clear,
+            autostart_enabled,
+            set_autostart,
+            quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Wolfman Security")
         .run(|app, event| {
-            // the admin helper never outlives the app
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
+                    // the admin helper never outlives the app; the day's counts are kept
                     state.elevated.stop();
+                    state.monitor.save();
                 }
             }
         });

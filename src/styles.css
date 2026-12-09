@@ -819,3 +819,33 @@ input { font: inherit; color: inherit; }
 .modal.confirm-modal { width: 420px; }
 .toast { display: flex; align-items: center; gap: 6px; }
 .toast-ok { color: var(--ok); display: flex; }
+
+/* data usage */
+.us-summary { margin: 2px 4px 6px; padding: 10px 8px 4px; border-radius: 12px; background: var(--card-bg); }
+.us-summary .ch-legend { display: none; }
+.us-amt { flex: 0 0 auto; min-width: 58px; margin-right: 6px; font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 700; }
+.note-item.selected .us-amt { color: inherit; }
+
+.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.ch-recv { fill: var(--accent); }
+.ch-sent { fill: var(--accent); opacity: 0.42; }
+.ch-base { stroke: var(--hairline); }
+.ch-day { font-size: 11px; fill: var(--text-2); text-anchor: middle; font-family: var(--font); }
+.ch-val { font-size: 10.5px; fill: var(--text-2); text-anchor: middle; font-family: var(--font); font-variant-numeric: tabular-nums; }
+.ch-legend { display: flex; gap: 16px; margin-top: 6px; font-size: 12px; color: var(--text-2); }
+.ch-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--accent); }
+.ch-legend .lg-sent { opacity: 0.42; }
+.us-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 8px; }
+.us-card { padding: 14px 16px; border-radius: 12px; background: var(--card-bg); }
+.us-k { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12.5px; }
+.us-k svg { color: var(--accent); }
+.us-v { margin-top: 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.us-h { margin-top: 2px; color: var(--text-3); font-size: 12px; }
+.detail .cn-card.lv-warn { margin-top: 12px; }
+
+/* alerts */
+.note-item.unseen .ni-title span:last-child { font-weight: 800; }
+.tb-editor .seg { margin-left: 0; }
+.st-actions .btn-danger { margin-left: auto; }
+.us-summary .ch-val { font-size: 12px; }
+.us-summary .ch-day { font-size: 12.5px; }

@@ -10,8 +10,18 @@ computer says to the network and what you can do to keep it safe, in words anyon
   someone else started it. Connections that just ended stay visible for two minutes.
 - **Open Doors**: every port a program is waiting on, which program it is, whether only this computer
   or other computers too can reach it, whether the firewall stops them, and what to do about it.
+- **Data Usage**: how much each program received and sent today, in the last 7 and 30 days, with a
+  chart and everyday comparisons ("about 40 songs"). Counts TCP traffic while the app runs; some
+  streaming and calls over UDP (QUIC) can't be counted per program by Linux.
+- **Alerts**: a desktop notification when a program uses the network for the first time, or when a
+  new door opens to other computers, with what it means and what to do.
 - **Checkup**: firewall, updates, automatic updates, remote login (SSH), risky open doors, automatic
   login, screen lock and disk encryption, each with what it means and how to fix it.
+
+## In the background
+
+Closing the window keeps Wolfman Security watching, with a shield in the panel to open it again or
+quit. Settings can make it start at login (hidden in the panel). Both can be switched off.
 
 ## Admin rights, safely
 

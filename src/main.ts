@@ -5,20 +5,22 @@ import "@fontsource/inter/700.css";
 import "./styles.css";
 
 import { initAccent } from "./accent";
-import { api, type Facts, type NetView } from "./api";
+import { alertDetail, alertLevel, alertLine, alertTitle } from "./alerts";
+import { api, type Alert, type Facts, type NetView, type UsageView } from "./api";
 import { buildChecks, type ActionId, type Check } from "./checks";
 import { confirmDialog, esc, infoDialog, toast } from "./dialogs";
 import { icons } from "./icons";
 import { LEVEL_RANK, connections, doors, programInfo, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
 import { loadPrefs, openSettings } from "./settings";
 import { currentTheme, initTheme, toggleTheme } from "./theme";
+import { aggregate, barChart, formatBytes, rangeOf, sizeHint, usageRemark, type ProgUsage, type Range } from "./usage";
 
-type Screen = "connections" | "doors" | "checkup";
+type Screen = "connections" | "doors" | "usage" | "alerts" | "checkup";
 
 const prefs = loadPrefs();
 const state = {
   screen: "connections" as Screen,
-  selected: { connections: null, doors: null, checkup: null } as Record<Screen, string | null>,
+  selected: { connections: null, doors: null, usage: null, alerts: null, checkup: null } as Record<Screen, string | null>,
   filter: "",
   paused: false,
   showLocal: false,
@@ -27,6 +29,9 @@ const state = {
   facts: null as Facts | null,
   factsLoading: false,
   error: null as string | null,
+  usage: null as UsageView | null,
+  alerts: [] as Alert[],
+  range: "today" as Range,
 };
 
 /** Connections seen recently: kept for two minutes after they end, so short ones don't slip by. */
@@ -52,6 +57,8 @@ app.innerHTML = `
       <ul class="folder-list" id="nav">
         <li class="folder-row" data-screen="connections"><span class="f-icon">${icons.connections}</span><span class="f-name">Connections</span><span class="f-dot" id="dot-connections"></span><span class="f-count" id="count-connections"></span></li>
         <li class="folder-row" data-screen="doors"><span class="f-icon">${icons.doors}</span><span class="f-name">Open Doors</span><span class="f-dot" id="dot-doors"></span><span class="f-count" id="count-doors"></span></li>
+        <li class="folder-row" data-screen="usage"><span class="f-icon">${icons.usage}</span><span class="f-name">Data Usage</span><span class="f-dot" id="dot-usage"></span><span class="f-count" id="count-usage"></span></li>
+        <li class="folder-row" data-screen="alerts"><span class="f-icon">${icons.bell}</span><span class="f-name">Alerts</span><span class="f-dot" id="dot-alerts"></span><span class="f-count" id="count-alerts"></span></li>
         <li class="folder-row" data-screen="checkup"><span class="f-icon">${icons.checkup}</span><span class="f-name">Checkup</span><span class="f-dot" id="dot-checkup"></span><span class="f-count" id="count-checkup"></span></li>
       </ul>
       <div class="admin-card" id="admin-card"></div>
@@ -194,6 +201,18 @@ function currentChecks(): Check[] {
   return buildChecks(state.facts, currentDoors(), state.net.complete);
 }
 
+function usagePrograms(): ProgUsage[] {
+  if (!state.usage) return [];
+  const { programs } = aggregate(state.usage);
+  const total = (p: ProgUsage) => {
+    const r = rangeOf(p, state.range);
+    return r.sent + r.recv;
+  };
+  return programs.filter((p) => total(p) > 0).sort((a, b) => total(b) - total(a));
+}
+
+const unseenAlerts = () => state.alerts.filter((a) => !a.seen);
+
 // ---------------------------------------------------------------------------------------------
 // Sidebar
 
@@ -212,6 +231,14 @@ function renderSidebar() {
   $("count-checkup").textContent = state.facts ? (issues.length ? String(issues.length) : "✓") : "";
   const cl = worst(cs.map((c) => c.level));
   $("dot-checkup").innerHTML = LEVEL_RANK[cl] >= 2 ? dot(cl) : "";
+  if (state.usage) {
+    const tt = aggregate(state.usage).totals;
+    const t = tt[tt.length - 1];
+    $("count-usage").textContent = formatBytes(t.sent + t.recv).replace(" bytes", " B");
+  }
+  const un = unseenAlerts();
+  $("count-alerts").textContent = un.length ? String(un.length) : "";
+  $("dot-alerts").innerHTML = un.length ? dot(worst(un.map(alertLevel)) === "bad" ? "bad" : "info") : "";
   $("btn-theme").innerHTML = currentTheme() === "dark" ? icons.sun : icons.moon;
   renderAdminCard();
 }
@@ -249,11 +276,24 @@ function renderAdminCard() {
 // Toolbar
 
 function renderToolbar() {
-  const names: Record<Screen, string> = { connections: "Connections", doors: "Open Doors", checkup: "Checkup" };
+  const names: Record<Screen, string> = { connections: "Connections", doors: "Open Doors", usage: "Data Usage", alerts: "Alerts", checkup: "Checkup" };
   $("tb-name").textContent = names[state.screen];
   let count = "";
   let tools = "";
-  if (state.screen === "checkup") {
+  if (state.screen === "usage") {
+    const ps = usagePrograms();
+    const tot = ps.reduce((a, p) => a + rangeOf(p, state.range).sent + rangeOf(p, state.range).recv, 0);
+    const label = { today: "today", week: "in the last 7 days", month: "in the last 30 days" }[state.range];
+    count = state.usage ? `${formatBytes(tot)} ${label}` : "";
+    tools = `<div class="seg" id="tb-range">${(["today", "week", "month"] as Range[])
+      .map((r) => `<button class="seg-btn${r === state.range ? " on" : ""}" data-range="${r}">${{ today: "Today", week: "7 Days", month: "30 Days" }[r]}</button>`)
+      .join("")}</div>`;
+  } else if (state.screen === "alerts") {
+    const n = unseenAlerts().length;
+    count = state.alerts.length ? (n ? plural(n, "new alert", "new alerts") : "No new alerts") : "";
+    tools = `<button class="tb-btn tb-text" id="tb-readall" ${n ? "" : "disabled"}>${icons.check}<span>Mark All as Read</span></button>
+      <button class="tb-btn tb-text" id="tb-clear" ${state.alerts.length ? "" : "disabled"}><span>Clear List</span></button>`;
+  } else if (state.screen === "checkup") {
     const cs = currentChecks();
     const n = cs.filter((c) => LEVEL_RANK[c.level] >= 2).length;
     count = state.factsLoading ? "Checking…" : state.facts ? (n ? plural(n, "thing to look at", "things to look at") : "All good") : "";
@@ -292,7 +332,38 @@ function header(text: string) {
 function renderList() {
   let html = "";
   let foot = "";
-  if (state.screen === "connections") {
+  if (state.screen === "usage") {
+    const ps = usagePrograms().filter((p) => matches(p.program.name, p.exe));
+    if (state.usage) {
+      const totals = aggregate(state.usage).totals.slice(-7);
+      html += `<div class="us-summary">${barChart(totals, 130, 300)}</div>`;
+    }
+    if (ps.length) {
+      html += header({ today: "Today", week: "Last 7 days", month: "Last 30 days" }[state.range]);
+      for (const p of ps) {
+        const r = rangeOf(p, state.range);
+        const sel = state.selected.usage === p.key;
+        html += `<div class="note-item${sel ? " selected" : ""}" data-key="${esc(p.key)}">
+          <div class="ni-title"><span class="us-amt">${esc(formatBytes(r.sent + r.recv))}</span><span>${esc(p.program.name)}</span></div>
+          <div class="ni-line">↓ ${esc(formatBytes(r.recv))} received · ↑ ${esc(formatBytes(r.sent))} sent</div></div>`;
+      }
+    } else html += `<div class="list-empty">${state.usage ? "No traffic counted yet for this period." : "Loading…"}</div>`;
+    foot = "Counted while Wolfman Security runs (also with its window closed). Some streaming and video calls use a kind of traffic Linux doesn't count per program, so those may show less.";
+  } else if (state.screen === "alerts") {
+    const as = state.alerts.filter((a) => matches(alertTitle(a), a.exe, a.process));
+    const parts: [Alert[], string][] = [[as.filter((a) => !a.seen), "New"], [as.filter((a) => a.seen), "Earlier"]];
+    for (const [part, title] of parts) {
+      if (!part.length) continue;
+      html += header(title);
+      for (const a of part) {
+        const sel = state.selected.alerts === String(a.id);
+        html += `<div class="note-item${sel ? " selected" : ""}${a.seen ? "" : " unseen"}" data-key="${a.id}">
+          <div class="ni-title">${dot(alertLevel(a))}<span>${esc(alertTitle(a))}</span></div>
+          <div class="ni-line">${esc(ago(a.time))} · ${esc(alertLine(a))}</div></div>`;
+      }
+    }
+    if (!html) html = `<div class="list-empty">No alerts yet. Wolfman Security will tell you when a program uses the network for the first time, or when a new door opens to other computers.</div>`;
+  } else if (state.screen === "connections") {
     const groups = appGroups().filter((g) => matches(g.program.name, g.exe, ...g.owners, ...g.conns.map((t) => t.conn.host ?? t.conn.remote_ip)));
     const sections: [AppGroup["where"], string][] = [["internet", "Talking to the internet"], ["lan", "On your home network"], ["loopback", "Inside this computer"]];
     for (const [where, title] of sections) {
@@ -455,12 +526,46 @@ function renderCheckDetail(c: Check): string {
     ${steps}${action}${cmds}`;
 }
 
+function renderUsageDetail(p: ProgUsage): string {
+  const r = rangeOf(p, state.range);
+  const label = { today: "Today", week: "In the last 7 days", month: "In the last 30 days" }[state.range];
+  const remark = usageRemark(p);
+  return `<div class="dt-head"><h1>${esc(p.program.name)}</h1></div>
+    <p class="lead">${esc(`${p.program.visible ? p.program.name + " is " : "This is "}${p.program.what}`)}</p>
+    <div class="us-cards">
+      <div class="us-card"><div class="us-k">${icons.in} Received</div><div class="us-v">${esc(formatBytes(r.recv))}</div><div class="us-h">${esc(sizeHint(r.recv))}</div></div>
+      <div class="us-card"><div class="us-k">${icons.out} Sent</div><div class="us-v">${esc(formatBytes(r.sent))}</div><div class="us-h">${esc(sizeHint(r.sent))}</div></div>
+    </div>
+    <div class="dt-muted small">${esc(`${label}: ${formatBytes(r.sent + r.recv)} in all.${state.range === "today" ? ` Last 7 days: ${formatBytes(p.week.sent + p.week.recv)}.` : ` Today: ${formatBytes(p.today.sent + p.today.recv)}.`}`)}</div>
+    ${remark ? `<div class="cn-card lv-warn"><div class="cn-body"><div class="cn-text">${esc(remark)}</div></div></div>` : ""}
+    <h3>Last 7 days</h3>
+    ${barChart(p.daily.slice(-7))}
+    ${p.exe ? `<h3>Program</h3><div class="kv-box"><div class="kv"><span>Program file</span><code>${esc(p.exe)}</code></div><div class="kv"><span>Runs as</span><b>${esc(p.user)}</b></div></div>` : ""}
+    <div class="dt-help"><b>Received</b> is what came in to this computer: web pages, videos, music, updates. <b>Sent</b> is what went out: messages, photos and files you upload, backups, your side of video calls. Most programs receive much more than they send.</div>`;
+}
+
 function renderDetail() {
   // don't pull text away from under someone selecting or copying it
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && detailEl.contains(sel.anchorNode)) return;
   let html: string;
-  if (state.screen === "connections") {
+  if (state.screen === "usage") {
+    const p = usagePrograms().find((x) => x.key === state.selected.usage);
+    html = p ? renderUsageDetail(p) : emptyDetail(state.usage ? "Choose a program on the left to see how much it sends and receives." : "Loading…");
+  } else if (state.screen === "alerts") {
+    const a = state.alerts.find((x) => String(x.id) === state.selected.alerts);
+    if (a && !a.seen && document.visibilityState === "visible") {
+      a.seen = true;
+      void api.markSeen([a.id]);
+      queueMicrotask(() => {
+        renderSidebar();
+        renderToolbar();
+      });
+    }
+    html = a
+      ? `<div class="dt-head"><h1>${esc(alertTitle(a))}</h1>${pill(alertLevel(a))}</div>${alertDetail(a)}`
+      : emptyDetail("Nothing to show.");
+  } else if (state.screen === "connections") {
     const groups = appGroups();
     const g = groups.find((x) => x.key === state.selected.connections);
     html = g ? renderConnDetail(g) : emptyDetail(groups.length ? "Choose a program on the left to see who it's talking to." : "Nothing to show yet.");
@@ -506,7 +611,10 @@ async function poll() {
   window.clearTimeout(pollTimer);
   if (!state.paused && document.visibilityState === "visible") {
     try {
-      state.net = await api.network(prefs.lookupNames);
+      const [net, usage, alerts] = await Promise.all([api.network(prefs.lookupNames), api.usage(30), api.alerts()]);
+      state.net = net;
+      state.usage = usage;
+      state.alerts = alerts;
       state.error = null;
       updateTracked(state.net);
     } catch (e) {
@@ -622,6 +730,21 @@ $("tb-editor").addEventListener("click", (e) => {
     if (!state.paused) void poll();
     else render();
   } else if (b.id === "tb-recheck") void Promise.all([loadFacts(), poll()]);
+  else if (b.dataset.range) {
+    state.range = b.dataset.range as Range;
+    render();
+  } else if (b.id === "tb-readall") {
+    state.alerts.forEach((a) => (a.seen = true));
+    void api.markSeen(null);
+    render();
+  } else if (b.id === "tb-clear") {
+    void confirmDialog("Clear the list of alerts?", "The alerts are removed from this list. Programs and doors you've already seen still won't raise new alerts.", "Clear").then(async (ok) => {
+      if (!ok) return;
+      await api.clearAlerts();
+      state.alerts = [];
+      render();
+    });
+  }
 });
 $("tb-editor").addEventListener("change", (e) => {
   const t = e.target as HTMLInputElement;
@@ -655,7 +778,10 @@ const settings = () => openSettings(prefs, () => void poll());
 $("btn-settings").addEventListener("click", settings);
 
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q") {
+    e.preventDefault();
+    void api.quit();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
     e.preventDefault();
     settings();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
@@ -668,7 +794,10 @@ document.addEventListener("keydown", (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key === "2") {
     state.screen = "doors";
     render();
-  } else if ((e.ctrlKey || e.metaKey) && e.key === "3") {
+  } else if ((e.ctrlKey || e.metaKey) && (e.key === "3" || e.key === "4")) {
+    state.screen = e.key === "3" ? "usage" : "alerts";
+    render();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === "5") {
     state.screen = "checkup";
     if (!state.facts) void loadFacts();
     render();

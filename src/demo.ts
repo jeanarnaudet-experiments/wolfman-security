@@ -1,6 +1,6 @@
 // Example data for working on the screens in a plain browser (npm run dev), without the desktop app.
 
-import type { AdminStatus, Facts, NetView, Sock } from "./api";
+import type { AdminStatus, Alert, Facts, NetView, Sock, Usage, UsageView } from "./api";
 
 function sock(p: Partial<Sock>): Sock {
   return {
@@ -72,4 +72,37 @@ export function demoFacts(): Facts {
     reboot_required: false,
     disk_encrypted: false,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data usage and alerts
+
+const MB = 1024 * 1024;
+
+export function demoUsage(days: number): UsageView {
+  const out: UsageView["days"] = [];
+  const now = new Date();
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 86400_000);
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const wave = 0.6 + 0.4 * Math.sin(i * 1.7);
+    const programs: Usage[] = [
+      { process: "firefox-bin", exe: "/usr/lib/firefox/firefox-bin", app_name: null, user: "you", uid: 1000, sent: 40 * MB * wave, recv: 900 * MB * wave },
+      { process: "spotify", exe: "/usr/share/spotify/spotify", app_name: null, user: "you", uid: 1000, sent: 3 * MB, recv: 120 * MB * wave },
+      { process: "dropbox", exe: "/home/you/.dropbox-dist/dropbox", app_name: null, user: "you", uid: 1000, sent: (i === 1 ? 2400 : 30) * MB, recv: 20 * MB },
+      { process: null, exe: null, app_name: null, user: "root", uid: 0, sent: 2 * MB, recv: (i === 3 ? 600 : 15) * MB },
+    ].map((p) => ({ ...p, sent: Math.round(p.sent), recv: Math.round(p.recv) }));
+    out.push({ date, programs: i === 0 ? programs.map((p) => ({ ...p, sent: p.sent / 3, recv: p.recv / 3 })) : programs });
+  }
+  return { days: out, since: Date.now() - 20 * 86400_000 };
+}
+
+let alertsDemo: Alert[] | null = null;
+export function demoAlerts(): Alert[] {
+  alertsDemo ??= [
+    { id: 3, time: Date.now() - 4 * 60_000, kind: "door", process: "node", exe: "/usr/bin/node", app_name: null, user: "you", uid: 1000, proto: "tcp", port: 3000, remote_ip: null, remote_host: null, remote_scope: null, seen: false },
+    { id: 2, time: Date.now() - 50 * 60_000, kind: "program", process: "zoom", exe: "/opt/zoom/zoom", app_name: "Zoom Workplace", user: "you", uid: 1000, proto: "tcp", port: 443, remote_ip: "170.114.52.2", remote_host: "zoom.us", remote_scope: "internet", seen: false },
+    { id: 1, time: Date.now() - 26 * 3600_000, kind: "program", process: "xmrig", exe: "/tmp/.x/xmrig", app_name: null, user: "you", uid: 1000, proto: "tcp", port: 3333, remote_ip: "198.51.100.7", remote_host: null, remote_scope: "internet", seen: true },
+  ];
+  return alertsDemo;
 }

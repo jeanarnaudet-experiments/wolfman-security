@@ -2,7 +2,7 @@
 // stands in, so the screens can be worked on without the desktop shell.
 
 import { invoke } from "@tauri-apps/api/core";
-import { demoFacts, demoNet } from "./demo";
+import { demoAlerts, demoFacts, demoNet, demoUsage } from "./demo";
 
 export type Scope = "loopback" | "lan" | "internet" | "multicast" | "none";
 
@@ -63,6 +63,42 @@ export interface Facts {
   disk_encrypted: boolean | null;
 }
 
+export interface Usage {
+  process: string | null;
+  exe: string | null;
+  app_name: string | null;
+  user: string;
+  uid: number;
+  /** bytes uploaded */
+  sent: number;
+  /** bytes downloaded */
+  recv: number;
+}
+
+export interface UsageView {
+  /** Oldest first, one entry per day (also days without traffic). */
+  days: { date: string; programs: Usage[] }[];
+  /** When counting started, ms since 1970. */
+  since: number;
+}
+
+export interface Alert {
+  id: number;
+  time: number;
+  kind: "program" | "door";
+  process: string | null;
+  exe: string | null;
+  app_name: string | null;
+  user: string;
+  uid: number;
+  proto: string | null;
+  port: number | null;
+  remote_ip: string | null;
+  remote_host: string | null;
+  remote_scope: string | null;
+  seen: boolean;
+}
+
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
 let demoAdmin: AdminStatus = { state: "off", message: null, helper_problem: null };
@@ -84,6 +120,21 @@ export const api = {
   },
   enableFirewall: (): Promise<void> => (isTauri ? invoke("fix_enable_firewall") : Promise.resolve()),
   openUpdater: (): Promise<void> => (isTauri ? invoke("open_updater") : Promise.resolve()),
+  usage: (days: number): Promise<UsageView> => (isTauri ? invoke("usage", { days }) : Promise.resolve(demoUsage(days))),
+  alerts: (): Promise<Alert[]> => (isTauri ? invoke("alerts") : Promise.resolve(demoAlerts())),
+  markSeen: (ids: number[] | null): Promise<void> => {
+    if (isTauri) return invoke("alerts_mark_seen", { ids });
+    for (const a of demoAlerts()) if (!ids || ids.includes(a.id)) a.seen = true;
+    return Promise.resolve();
+  },
+  clearAlerts: (): Promise<void> => {
+    if (isTauri) return invoke("alerts_clear");
+    demoAlerts().length = 0;
+    return Promise.resolve();
+  },
+  autostartEnabled: (): Promise<boolean> => (isTauri ? invoke("autostart_enabled") : Promise.resolve(false)),
+  setAutostart: (on: boolean): Promise<void> => (isTauri ? invoke("set_autostart", { on }) : Promise.resolve()),
+  quit: (): Promise<void> => (isTauri ? invoke("quit_app") : Promise.resolve()),
   getPref: (key: string): Promise<string | null> =>
     isTauri ? invoke("get_pref", { key }) : Promise.resolve(localStorage.getItem("demo-pref-" + key)),
   setPref: (key: string, value: string): Promise<void> => {
