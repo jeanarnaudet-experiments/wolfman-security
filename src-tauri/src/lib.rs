@@ -155,6 +155,11 @@ async fn network_snapshot(state: State<'_, AppState>, lookup_names: bool) -> Res
 }
 
 #[tauri::command]
+fn facts_stamp() -> String {
+    system::facts_stamp()
+}
+
+#[tauri::command]
 async fn checkup_facts(state: State<'_, AppState>) -> Result<system::Facts, String> {
     let fw = state.elevated.latest().and_then(|r| r.firewall);
     Ok(system::facts(fw.as_deref()))
@@ -367,6 +372,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             network_snapshot,
             checkup_facts,
+            facts_stamp,
             admin_status,
             admin_start,
             admin_stop,

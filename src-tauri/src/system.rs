@@ -277,6 +277,35 @@ pub fn facts(admin_firewall: Option<&str>) -> Facts {
     }
 }
 
+/// Changes whenever something the Checkup looks at may have changed (updates installed or
+/// downloaded, firewall or remote login settings, a pending restart), so the app knows to check again.
+/// Cheap: only reads file times.
+pub fn facts_stamp() -> String {
+    let files = [
+        "/var/lib/dpkg/status",
+        "/var/lib/apt/lists",
+        "/var/lib/apt/extended_states",
+        "/var/run/reboot-required",
+        "/etc/ufw/ufw.conf",
+        "/etc/ufw/user.rules",
+        "/etc/default/ufw",
+        "/etc/ssh/sshd_config",
+        "/etc/ssh/sshd_config.d",
+        "/etc/apt/apt.conf.d",
+        "/var/lib/linuxmint/mintupdate-automatic-upgrades-enabled",
+        "/etc/systemd/system/multi-user.target.wants",
+        "/etc/systemd/system/sockets.target.wants",
+    ];
+    files
+        .iter()
+        .map(|f| match fs::metadata(f).and_then(|m| m.modified()) {
+            Ok(t) => t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0).to_string(),
+            Err(_) => "-".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 // ---------------------------------------------------------------------------------------------
 // Fixes (each one only after the user said yes in the app)
 

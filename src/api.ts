@@ -120,6 +120,8 @@ let demoAdmin: AdminStatus = { state: "off", message: null, helper_problem: null
 export const api = {
   network: (lookupNames: boolean): Promise<NetView> =>
     isTauri ? invoke("network_snapshot", { lookupNames }) : Promise.resolve(demoNet(demoAdmin)),
+  /** Changes when something the Checkup looks at may have changed. */
+  factsStamp: (): Promise<string> => (isTauri ? invoke("facts_stamp") : Promise.resolve("demo")),
   facts: (): Promise<Facts> => (isTauri ? invoke("checkup_facts") : Promise.resolve(demoFacts())),
   adminStatus: (): Promise<AdminStatus> => (isTauri ? invoke("admin_status") : Promise.resolve(demoAdmin)),
   adminStart: (): Promise<AdminStatus> => {

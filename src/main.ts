@@ -632,11 +632,23 @@ function render() {
 
 let pollTimer = 0;
 
+/** Last seen value of api.factsStamp(). */
+let factsStamp: string | null = null;
+
 async function poll() {
   window.clearTimeout(pollTimer);
   if (!state.paused && document.visibilityState === "visible") {
     try {
-      const [net, usage, alerts, blocked] = await Promise.all([api.network(prefs.lookupNames), api.usage(30), api.alerts(), api.blocked()]);
+      const [net, usage, alerts, blocked, stamp] = await Promise.all([
+        api.network(prefs.lookupNames),
+        api.usage(30),
+        api.alerts(),
+        api.blocked(),
+        api.factsStamp(),
+      ]);
+      // updates installed, firewall or settings changed elsewhere: check again by itself
+      if (factsStamp !== null && stamp !== factsStamp && state.facts) void loadFacts();
+      factsStamp = stamp;
       state.net = net;
       state.blocked = blocked;
       state.usage = usage;
