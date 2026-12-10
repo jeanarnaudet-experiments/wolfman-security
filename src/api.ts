@@ -17,6 +17,10 @@ export interface Sock {
   local_scope: "loopback" | "lan" | "any";
   remote_scope: Scope;
   remote_host: string | null;
+  /** Country the address is registered in ("DE"), for internet addresses, once the lists are downloaded. */
+  remote_country?: string | null;
+  /** The public list of known bad servers this address is on, if any. */
+  remote_bad?: string | null;
   uid: number;
   user: string;
   pid: number | null;
@@ -85,7 +89,7 @@ export interface UsageView {
 export interface Alert {
   id: number;
   time: number;
-  kind: "program" | "door";
+  kind: "program" | "door" | "bad";
   process: string | null;
   exe: string | null;
   app_name: string | null;
@@ -97,6 +101,9 @@ export interface Alert {
   remote_host: string | null;
   remote_scope: string | null;
   seen: boolean;
+  /** For "bad": the list the address is on. */
+  bad?: string | null;
+  country?: string | null;
 }
 
 export interface BlockedProgram {
@@ -140,6 +147,16 @@ export interface HistoryEntry {
   scope: "internet" | "lan";
   /** The other side's port for "out", this computer's door for "in". */
   port: number;
+  country?: string | null;
+  bad?: string | null;
+}
+
+export interface ListsStatus {
+  countries_updated: number | null;
+  bad_updated: number | null;
+  bad_count: number;
+  updating: boolean;
+  error: string | null;
 }
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
@@ -171,6 +188,11 @@ export const api = {
     return Promise.resolve("Done (demo).");
   },
   screenLockOn: (): Promise<void> => (isTauri ? invoke("screen_lock_on") : Promise.resolve()),
+  listsStatus: (): Promise<ListsStatus> =>
+    isTauri ? invoke("lists_status") : Promise.resolve({ countries_updated: Date.now() - 3 * 86_400_000, bad_updated: Date.now() - 3_600_000, bad_count: 3485, updating: false, error: null }),
+  listsUpdate: (): Promise<ListsStatus> => (isTauri ? invoke("lists_update") : api.listsStatus()),
+  /** Tells the panel icon how things look: 0 fine, 1 worth a look, 2 needs attention. */
+  setTrayStatus: (level: number, reason: string): Promise<void> => (isTauri ? invoke("set_tray_status", { level, reason }) : Promise.resolve()),
   trusted: (): Promise<TrustedProgram[]> => (isTauri ? invoke("trusted") : Promise.resolve(demoTrusted)),
   setTrusted: (exe: string, name: string, on: boolean): Promise<void> => {
     if (isTauri) return invoke("set_trusted", { exe, name, on });

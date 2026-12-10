@@ -2,6 +2,7 @@
 
 import type { HistoryEntry } from "./api";
 import { suspiciousPath } from "./alerts";
+import { listName } from "./countries";
 import { ownerOf, programInfo, remoteService, servicePort, type Level, type ProgramInfo } from "./knowledge";
 
 export interface HistoryItem {
@@ -48,12 +49,16 @@ export function historyItem(e: HistoryEntry): HistoryItem {
     level = e.scope === "internet" ? "bad" : "warn";
     const who = e.scope === "internet" ? `Someone on the internet (${e.remote_ip})` : `A device on your network (${e.remote_host ?? e.remote_ip})`;
     sentence = `${who} connected to this computer through its "${service}" door (port ${e.port})${times}.`;
+    if (e.bad) sentence += ` This address is on a public list of known bad servers (${listName(e.bad)}).`;
   } else {
     const rs = remoteService(e.proto, e.port);
     service = rs.name;
     encrypted = rs.encrypted;
     sentence = `${program.name} talked to ${where} using ${service}${times}.`;
-    if (program.trusted) level = "ok";
+    if (e.bad) {
+      level = "bad";
+      sentence += ` This address is on a public list of known bad servers (${listName(e.bad)}).`;
+    } else if (program.trusted) level = "ok";
     else if (suspiciousPath(e.exe)) level = "bad";
     else if (e.scope === "internet" && encrypted === false && e.port !== 53) level = "warn";
   }

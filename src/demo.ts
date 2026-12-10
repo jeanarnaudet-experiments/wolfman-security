@@ -121,16 +121,16 @@ export function demoHistory(day: string | null): HistoryEntry[] {
   });
   const ff = { process: "firefox-bin", exe: "/usr/lib/firefox/firefox-bin", app_name: "Firefox" };
   const list = [
-    e({ ...ff, first: at(8, 2), last: at(8, 48), count: 37, remote_ip: "142.250.74.14", remote_host: "fra16s52-in-f14.1e100.net" }),
-    e({ ...ff, first: at(9, 10), last: at(9, 12), count: 2, remote_ip: "93.184.215.14", remote_host: "example.org", port: 80 }),
-    e({ process: "thunderbird", exe: "/usr/lib/thunderbird/thunderbird", app_name: "Thunderbird", first: at(7, 30), last: at(11, 0), count: 12, remote_ip: "52.97.146.162", remote_host: "outlook.office365.com", port: 993 }),
+    e({ ...ff, first: at(8, 2), last: at(8, 48), count: 37, remote_ip: "142.250.74.14", remote_host: "fra16s52-in-f14.1e100.net", country: "US" }),
+    e({ ...ff, first: at(9, 10), last: at(9, 12), count: 2, remote_ip: "93.184.215.14", remote_host: "example.org", port: 80, country: "US" }),
+    e({ process: "thunderbird", exe: "/usr/lib/thunderbird/thunderbird", app_name: "Thunderbird", first: at(7, 30), last: at(11, 0), count: 12, remote_ip: "52.97.146.162", remote_host: "outlook.office365.com", port: 993, country: "IE" }),
     e({ process: "warpinator", exe: "/usr/bin/warpinator", app_name: "Warpinator", first: at(10, 5), last: at(10, 6), remote_ip: "192.168.1.31", remote_host: "pixel-7.lan", scope: "lan", port: 42000 }),
-    e({ process: null, exe: null, user: "root", uid: 0, first: at(6, 0), last: at(6, 1), count: 3, remote_ip: "151.101.2.132", remote_host: "deb.debian.org", port: 80 }),
+    e({ process: null, exe: null, user: "root", uid: 0, first: at(6, 0), last: at(6, 1), count: 3, remote_ip: "151.101.2.132", remote_host: "deb.debian.org", port: 80, country: "SE" }),
   ];
   if (day && day !== today)
     list.push(
-      e({ process: "syncd", exe: "/home/you/.local/share/.syncd/syncd", first: at(2, 14), last: at(3, 40), count: 54, remote_ip: "198.51.100.7", port: 4444 }),
-      e({ dir: "in", process: "sshd", exe: "/usr/sbin/sshd", user: "root", uid: 0, first: at(3, 2), last: at(3, 3), count: 6, remote_ip: "203.0.113.50", port: 22 }),
+      e({ process: "syncd", exe: "/home/you/.local/share/.syncd/syncd", first: at(2, 14), last: at(3, 40), count: 54, remote_ip: "198.51.100.7", port: 4444, country: "RU", bad: "Feodo Tracker: servers that control networks of infected computers" }),
+      e({ dir: "in", process: "sshd", exe: "/usr/sbin/sshd", user: "root", uid: 0, first: at(3, 2), last: at(3, 3), count: 6, remote_ip: "203.0.113.50", port: 22, country: "CN" }),
     );
   return list.filter((x) => x.first <= Date.now()).sort((a, b) => b.last - a.last);
 }

@@ -383,6 +383,9 @@ export interface Conn {
   owner: string | null;
   service: RemoteService;
   state: Sock["state"];
+  /** Country the address is registered in, and the bad-server list it's on, if any. */
+  country: string | null;
+  bad: string | null;
   level: Level;
   /** One plain sentence. */
   sentence: string;
@@ -414,9 +417,13 @@ export function connections(sockets: Sock[]): Conn[] {
       level = s.remote_scope === "internet" ? "bad" : "warn";
       const who = s.remote_scope === "internet" ? `Someone on the internet (${s.remote_ip})` : `A device on your network (${s.remote_host ?? s.remote_ip})`;
       sentence = `${who} is connected to this computer through its "${service.name}" door (port ${s.local_port}).`;
+      if (s.remote_bad) sentence += ` This address is on a public list of known bad servers (${s.remote_bad.split(":")[0]}).`;
     } else {
       sentence = `${program.name} is ${s.state === "connecting" ? "trying to reach" : "talking to"} ${where} using ${service.name}.`;
-      if (program.trusted) level = "ok";
+      if (s.remote_bad) {
+        level = "bad";
+        sentence += ` This address is on a public list of known bad servers (${s.remote_bad.split(":")[0]}).`;
+      } else if (program.trusted) level = "ok";
       else if (s.remote_scope === "internet" && service.encrypted === false && s.remote_port !== 53) level = "warn";
       else if (!program.visible && s.remote_scope === "internet") level = "info";
     }
@@ -433,6 +440,8 @@ export function connections(sockets: Sock[]): Conn[] {
       owner,
       service,
       state: s.state,
+      country: s.remote_country ?? null,
+      bad: s.remote_bad ?? null,
       level,
       sentence,
     });

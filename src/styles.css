@@ -860,3 +860,15 @@ input { font: inherit; color: inherit; }
   background: var(--field-bg); color: var(--text); font: inherit; font-size: 13px;
 }
 .tb-select:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+
+/* World */
+.ni-flag { font-size: 14px; margin-right: 2px; }
+.wm-box { margin: 0 0 18px; border-radius: 12px; background: var(--field-bg); padding: 8px; }
+.world-map { display: block; width: 100%; height: auto; }
+.wm-land { fill: var(--text-3); fill-opacity: 0.22; stroke: var(--text-3); stroke-opacity: 0.35; stroke-width: 0.3; }
+.wm-hit { fill: var(--accent); cursor: pointer; }
+.wm-hit:hover { stroke: var(--text); stroke-width: 0.8; }
+.wm-bad { fill: var(--bad); }
+.wm-outline { fill: none; stroke: var(--text); stroke-width: 1.4; pointer-events: none; }
+.wm-dot { fill: var(--accent); stroke: var(--text); stroke-width: 0.6; cursor: pointer; }
+.wm-dot.wm-sel { stroke-width: 1.6; }

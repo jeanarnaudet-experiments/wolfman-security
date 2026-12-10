@@ -11,6 +11,8 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **History**: what connected where, day by day and hour by hour, so you can look back at last night.
   Repeated connections from a program to the same place within ten minutes are one line with a count.
   Kept 30 days in `~/.local/share/com.wolfman.security/history/`, only on this computer.
+- **World**: a map and list of the countries this computer talked to on a day, and which programs went
+  where. Countries are where an address is registered (usually, not always, where the server stands).
 - **Open Doors**: every port a program is waiting on, which program it is, whether only this computer
   or other computers too can reach it, whether the firewall stops them, and what to do about it.
 - **Data Usage**: how much each program received and sent today, in the last 7 and 30 days, with a
@@ -21,6 +23,20 @@ computer says to the network and what you can do to keep it safe, in words anyon
 - **Checkup**: firewall, updates, automatic updates, remote login (SSH), risky open doors, automatic
   login, screen lock and disk encryption, each with what it means and how to fix it, and a button that
   fixes it where that's safe (see below).
+
+## Countries and known bad servers
+
+Every internet address is looked up offline in public lists the app downloads once a day into
+`~/.local/share/com.wolfman.security/lists/` (Settings can switch this off): countries from iptoasn.com,
+known bad servers from abuse.ch Feodo Tracker, Spamhaus DROP and Emerging Threats. A connection to a listed
+address turns red everywhere and raises an alert and a desktop notification. Nothing about your
+connections is sent anywhere.
+
+## Panel icon
+
+The shield in the panel is green when all is fine, amber when something is worth a look (Checkup items,
+a new open door) and red when something needs attention (a known bad server, a risky open door, an
+incoming connection from the internet). Hover it to see why.
 
 ## Trusted programs
 

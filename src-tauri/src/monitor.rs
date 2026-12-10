@@ -7,6 +7,7 @@
 //! - keeps the history of what connected where (see history.rs).
 
 use crate::elevated::Elevated;
+use crate::geo;
 use crate::history::{self, History};
 use crate::{names, scan, scope};
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,11 @@ pub struct Alert {
     pub remote_host: Option<String>,
     pub remote_scope: Option<String>,
     pub seen: bool,
+    /// For "bad": the public list of known bad servers the address is on.
+    #[serde(default)]
+    pub bad: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -79,6 +85,9 @@ struct AlertFile {
     known_programs: HashMap<String, u64>,
     /// "tcp/22" → when it was first seen open to other computers.
     known_doors: HashMap<String, u64>,
+    /// "address|program" → when a connection to a known bad server was first seen.
+    #[serde(default)]
+    known_bad: HashMap<String, u64>,
     alerts: Vec<Alert>,
     next_id: u64,
     /// False until the first look: what is there then is "known" without alerts.
@@ -251,7 +260,7 @@ impl Monitor {
         })))
     }
 
-    pub fn start(&self, app: AppHandle, elevated: Elevated, prefs: Prefs, resolver: Arc<names::Resolver>) {
+    pub fn start(&self, app: AppHandle, elevated: Elevated, prefs: Prefs, resolver: Arc<names::Resolver>, geo: geo::Geo) {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut last_save = Instant::now();
@@ -260,11 +269,18 @@ impl Monitor {
                 // with admin rights the helper reads the counters as root, so system programs get names too
                 let counters = latest.as_ref().and_then(|r| r.counters.as_deref()).map(parse_ss).or_else(read_ss);
                 let snap = latest.map(|r| r.snapshot).unwrap_or_else(scan::snapshot);
-                let new_alerts = me.round(&snap, counters.as_deref(), &resolver);
+                let new_alerts = {
+                    let tables = geo.tables.read().unwrap();
+                    me.round(&snap, counters.as_deref(), &resolver, &tables)
+                };
                 if !new_alerts.is_empty() {
                     let _ = app.emit("alerts-changed", ());
                     for a in &new_alerts {
-                        let want = if a.kind == "program" { pref_on(&prefs, "alerts_programs", true) } else { pref_on(&prefs, "alerts_doors", true) };
+                        let want = match a.kind.as_str() {
+                            "program" => pref_on(&prefs, "alerts_programs", true),
+                            "bad" => pref_on(&prefs, "alerts_bad", true),
+                            _ => pref_on(&prefs, "alerts_doors", true),
+                        };
                         if want {
                             notify(&app, a);
                         }
@@ -280,7 +296,7 @@ impl Monitor {
     }
 
     /// One look at the computer. Returns the alerts it raised.
-    fn round(&self, snap: &scan::Snapshot, counters: Option<&[SsSock]>, resolver: &names::Resolver) -> Vec<Alert> {
+    fn round(&self, snap: &scan::Snapshot, counters: Option<&[SsSock]>, resolver: &names::Resolver, geo: &geo::Tables) -> Vec<Alert> {
         let mut g = self.0.lock().unwrap();
         let by_inode: HashMap<u64, &scan::Socket> = snap.sockets.iter().map(|s| (s.inode, s)).collect();
 
@@ -342,7 +358,7 @@ impl Monitor {
 
         // --- history
         let now = scan::now_ms();
-        g.history.record(snap, now, resolver);
+        g.history.record(snap, now, resolver, geo);
 
         // --- alerts
         let seeding = !g.alerts.seeded;
@@ -367,6 +383,19 @@ impl Monitor {
                 let sc = scope(&s.remote_ip);
                 if sc != "internet" && sc != "lan" {
                     continue;
+                }
+                // a known bad server: always worth telling, trusted program or not, even on the first look
+                if let Some(list) = (sc == "internet").then(|| geo.bad(s.remote_ip)).flatten() {
+                    let key = format!("{}|{}", s.remote_ip.to_canonical(), program_key(s.process.as_deref(), s.exe.as_deref(), s.uid));
+                    if !g.alerts.known_bad.contains_key(&key) {
+                        g.alerts.known_bad.insert(key, now);
+                        g.dirty = true;
+                        let host = resolver.lookup(s.remote_ip);
+                        let mut a = make_alert(&mut g.alerts, "bad", s, now, host);
+                        a.bad = Some(list.to_string());
+                        a.country = geo.country(s.remote_ip);
+                        raised.push(a);
+                    }
                 }
                 // only programs we can name: a hidden one can't be told apart from another
                 if s.process.is_none() {
@@ -464,6 +493,16 @@ impl Monitor {
         g.dirty = true;
     }
 
+    /// How much the unseen alerts need attention: 2 = a known bad server, 1 = a new open door, 0 = nothing.
+    pub fn unseen_level(&self) -> u8 {
+        let g = self.0.lock().unwrap();
+        g.alerts.alerts.iter().filter(|a| !a.seen).map(|a| match a.kind.as_str() {
+            "bad" => 2,
+            "door" => 1,
+            _ => 0,
+        }).max().unwrap_or(0)
+    }
+
     pub fn clear_alerts(&self) {
         let mut g = self.0.lock().unwrap();
         g.alerts.alerts.clear();
@@ -501,6 +540,8 @@ fn make_alert(f: &mut AlertFile, kind: &str, s: &scan::Socket, now: u64, host: O
         remote_host: host,
         remote_scope: (!door).then(|| scope(&s.remote_ip).to_string()),
         seen: false,
+        bad: None,
+        country: None,
     }
 }
 
@@ -517,7 +558,12 @@ fn display_name(a: &Alert) -> String {
 fn notify(app: &AppHandle, a: &Alert) {
     use tauri_plugin_notification::NotificationExt;
     let name = display_name(a);
-    let (title, body) = if a.kind == "program" {
+    let (title, body) = if a.kind == "bad" {
+        (
+            "Connection to a known bad server".to_string(),
+            format!("{name} connected to {}, which is on a public list of dangerous servers. Open Wolfman Security to see what to do.", a.remote_host.clone().or_else(|| a.remote_ip.clone()).unwrap_or_default()),
+        )
+    } else if a.kind == "program" {
         let where_ = if a.remote_scope.as_deref() == Some("lan") { "your home network" } else { "the internet" };
         ("New program online".to_string(), format!("{name} is using {where_} for the first time."))
     } else {
@@ -573,24 +619,42 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
     }
 
     #[test]
+    fn warns_about_known_bad_servers_once() {
+        let dir = std::env::temp_dir().join(format!("ws-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = Monitor::new(&dir);
+        let r = names::Resolver::new();
+        let gt = geo::Tables::with_bad("162.243.103.246".parse().unwrap());
+        let snap = scan::Snapshot { sockets: vec![sock("curl", 1, "established", "162.243.103.246", 40000)], complete: true, taken_at: 1 };
+        // even on the very first look
+        let a = m.round(&snap, None, &r, &gt);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, "bad");
+        assert!(a[0].bad.as_deref().unwrap().starts_with("Feodo"));
+        assert!(m.round(&snap, None, &r, &gt).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn counts_bytes_and_raises_alerts_for_new_things_only() {
         let dir = std::env::temp_dir().join(format!("ws-mon-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let m = Monitor::new(&dir);
         let r = names::Resolver::new();
+        let gt = geo::Tables::default();
         let ff = sock("firefox", 1, "established", "142.250.74.14", 40000);
         let snap = |s: Vec<scan::Socket>| scan::Snapshot { sockets: s, complete: true, taken_at: 1 };
         let ss = |inode, sent, recv| SsSock { local: "192.168.1.2".parse().unwrap(), remote: "142.250.74.14".parse().unwrap(), inode, uid: 1000, sent, recv, process: None, pid: None };
 
         // first look: what's there is known, no alerts, old bytes not counted
-        assert!(m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 500, 9000)]), &r).is_empty());
+        assert!(m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 500, 9000)]), &r, &gt).is_empty());
         // later: only the growth counts
-        m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000)]), &r);
+        m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000)]), &r, &gt);
         let new = sock("spotify", 2, "established", "35.186.224.25", 40001);
         let door = sock("node", 3, "listen", "0.0.0.0", 3000);
         m.set_trusted("/usr/bin/syncthing", "Syncthing", true);
         let trusted = sock("syncthing", 4, "established", "51.15.1.1", 40002);
-        let alerts = m.round(&snap(vec![ff.clone(), new, door, trusted]), Some(&[ss(1, 700, 10000), ss(2, 50, 4000)]), &r);
+        let alerts = m.round(&snap(vec![ff.clone(), new, door, trusted]), Some(&[ss(1, 700, 10000), ss(2, 50, 4000)]), &r, &gt);
         assert_eq!(alerts.len(), 2);
         assert_eq!(m.trusted().len(), 1);
         assert_eq!(m.history(&today()).len(), 3); // firefox, spotify and syncthing (trusted programs are still in the history)
@@ -608,7 +672,7 @@ ESTAB 0 0 [fe80::1%wlan0]:5000 [fe80::2%wlan0]:6000 ino:5 sk:3 <->\n";
         assert!(m.alerts().iter().all(|a| a.seen));
 
         // spotify lets go of its socket (gone from the snapshot), which still gets its last bytes
-        m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000), ss(2, 60, 5000)]), &r);
+        m.round(&snap(vec![ff.clone()]), Some(&[ss(1, 700, 10000), ss(2, 60, 5000)]), &r, &gt);
         let s = m.usage(1).days[0].programs.iter().find(|x| x.process.as_deref() == Some("spotify")).cloned().unwrap();
         assert_eq!((s.sent, s.recv), (60, 5000));
         assert!(m.usage(1).days[0].programs.iter().all(|x| x.process.is_some()));

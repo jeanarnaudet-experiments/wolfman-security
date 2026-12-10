@@ -1,6 +1,6 @@
 // Settings: appearance (theme and accent colour, as in Wolfman Notes), privacy and refresh speed.
 
-import { api, isTauri } from "./api";
+import { api, isTauri, type ListsStatus } from "./api";
 import { PRESETS, currentAccent, hexToRgb, hsvToRgb, normalizeHex, rgbToHex, rgbToHsv, setAccent } from "./accent";
 import { esc, openDialog, type Dialog } from "./dialogs";
 import { icons } from "./icons";
@@ -72,7 +72,15 @@ export function openSettings(
        <h3>Alerts</h3>
        <label class="st-check"><input type="checkbox" data-pref="alerts_programs" /> Tell me when a program uses the network for the first time</label>
        <label class="st-check"><input type="checkbox" data-pref="alerts_doors" /> Tell me when a new door opens to other computers</label>
+       <label class="st-check"><input type="checkbox" data-pref="alerts_bad" /> Tell me when a program connects to a known bad server</label>
        <div class="st-hint">Alerts appear as desktop notifications and in the Alerts list. Programs and doors that were already there when Wolfman Security first ran are treated as known.</div>
+     </section>
+     <section class="st-section">
+       <h3>Countries and Bad Servers</h3>
+       <label class="st-check"><input type="checkbox" data-pref="online_lists" /> Download the country and bad-server lists once a day</label>
+       <div class="st-hint">Wolfman Security looks up every address on its own copy of these public lists, so nothing about your connections is sent anywhere. Downloading them only fetches the lists: countries from iptoasn.com, bad servers from abuse.ch (Feodo Tracker), Spamhaus (DROP) and Emerging Threats.</div>
+       <div class="st-hint" id="st-lists"></div>
+       ${isTauri ? `<div class="st-actions"><button class="btn" id="st-lists-update">Update Now</button></div>` : ""}
      </section>
      <section class="st-section">
        <h3>Trusted Programs</h3>
@@ -93,7 +101,7 @@ export function openSettings(
      </section>
      <section class="st-section">
        <h3>About</h3>
-       <div class="st-hint" style="margin-top:0">Wolfman Security 0.1. It only looks: it never sends anything anywhere, and it changes your computer only when you click a fix and say yes.</div>
+       <div class="st-hint" style="margin-top:0">Wolfman Security 0.4. It only looks: it never sends anything about you or your computer anywhere (the only thing it fetches is the public lists above), and it changes your computer only when you click a fix and say yes.</div>
      </section>`,
     () => (open = null),
   );
@@ -147,10 +155,40 @@ export function openSettings(
         const b = v.programs[Number(btn.dataset.unblock)];
         await onUnblock(b.exe, b.name);
         void showBlocked();
+  const listsEl = body.querySelector<HTMLElement>("#st-lists")!;
+  const showLists = (s: ListsStatus) => {
+    const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+    listsEl.textContent = s.updating
+      ? "Downloading the lists…"
+      : `Countries: ${when(s.countries_updated)}. Bad servers: ${when(s.bad_updated)}${s.bad_count ? ` (${s.bad_count.toLocaleString()} addresses and ranges)` : ""}.${s.error ? ` ${s.error}` : ""}`;
+  };
+  void api.listsStatus().then(showLists);
+  const upd = body.querySelector<HTMLButtonElement>("#st-lists-update");
+  upd?.addEventListener("click", async () => {
+    upd.disabled = true;
+    listsEl.textContent = "Downloading the lists…";
+    showLists(await api.listsUpdate().catch((e) => ({ countries_updated: null, bad_updated: null, bad_count: 0, updating: false, error: String(e) })));
+    upd.disabled = false;
+  });
       }),
     );
   };
   void showBlocked();
+  const listsEl = body.querySelector<HTMLElement>("#st-lists")!;
+  const showLists = (s: ListsStatus) => {
+    const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+    listsEl.textContent = s.updating
+      ? "Downloading the lists…"
+      : `Countries: ${when(s.countries_updated)}. Bad servers: ${when(s.bad_updated)}${s.bad_count ? ` (${s.bad_count.toLocaleString()} addresses and ranges)` : ""}.${s.error ? ` ${s.error}` : ""}`;
+  };
+  void api.listsStatus().then(showLists);
+  const upd = body.querySelector<HTMLButtonElement>("#st-lists-update");
+  upd?.addEventListener("click", async () => {
+    upd.disabled = true;
+    listsEl.textContent = "Downloading the lists…";
+    showLists(await api.listsUpdate().catch((e) => ({ countries_updated: null, bad_updated: null, bad_count: 0, updating: false, error: String(e) })));
+    upd.disabled = false;
+  });
   const trustedEl = body.querySelector<HTMLElement>("#st-trusted")!;
   const showTrusted = async () => {
     const list = await api.trusted().catch(() => null);

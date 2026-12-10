@@ -1,6 +1,7 @@
 // Alerts: a program on the network for the first time, or a new door other computers can reach,
 // with what happened, whether it's a problem, and what to do, in plain words.
 
+import { countryName, listMeaning, listName } from "./countries";
 import type { Alert } from "./api";
 import { esc } from "./dialogs";
 import { ownerOf, programInfo, remoteService, servicePort, type Level } from "./knowledge";
@@ -16,6 +17,7 @@ export function suspiciousPath(exe: string | null): boolean {
 }
 
 export function alertLevel(a: Alert): Level {
+  if (a.kind === "bad") return "bad";
   if (alertProgram(a).trusted) return "ok";
   if (suspiciousPath(a.exe)) return "bad";
   if (a.kind === "door") {
@@ -27,6 +29,7 @@ export function alertLevel(a: Alert): Level {
 
 export function alertTitle(a: Alert): string {
   const p = alertProgram(a);
+  if (a.kind === "bad") return `${p.name} connected to a known bad server`;
   if (a.kind === "door") {
     const svc = servicePort(a.proto ?? "tcp", a.port ?? 0);
     return `New open door: ${svc?.name ?? `port ${a.port}`}`;
@@ -37,6 +40,7 @@ export function alertTitle(a: Alert): string {
 export function alertLine(a: Alert): string {
   const p = alertProgram(a);
   if (a.kind === "door") return `${p.name} · port ${a.port} · open to other computers`;
+  if (a.kind === "bad") return `${a.remote_host ?? a.remote_ip} · ${listName(a.bad ?? "")}`;
   const owner = ownerOf(a.remote_host, a.remote_ip ?? "");
   const where = a.remote_scope === "lan" ? "home network" : owner ?? a.remote_host ?? a.remote_ip ?? "the internet";
   return `Talked to ${where}`;
@@ -53,7 +57,14 @@ export function alertDetail(a: Alert): string {
   let happened: string;
   let problem: string;
   let todo: string;
-  if (a.kind === "door") {
+  if (a.kind === "bad") {
+    const svc = remoteService(a.proto ?? "tcp", a.port ?? 0);
+    const where = `${a.remote_host ? `${a.remote_host} (${a.remote_ip})` : a.remote_ip}${a.country ? `, registered in ${countryName(a.country)}` : ""}`;
+    happened = `${p.name} connected to ${where} using ${svc.name}. That address is on a public list of known bad servers: ${listName(a.bad ?? "")}, which lists ${listMeaning(a.bad ?? "").toLowerCase()}.`;
+    problem =
+      "It can be. Lists like this are kept by security researchers and are usually right, but an address can be shared by many websites, or be listed after it was already cleaned up. A web browser touching one once, for example through an advertisement, is less worrying than a program that keeps going back to it.";
+    todo = `Check the History screen to see whether ${p.name} keeps connecting to it. If it does and ${p.name} isn't a browser, or you don't know ${p.name}: block it on the Connections screen, run your updates, and ask someone you trust to look at the computer. Don't type passwords until then.`;
+  } else if (a.kind === "door") {
     const svc = servicePort(a.proto ?? "tcp", a.port ?? 0);
     happened = `${p.name} opened door number ${a.port} (${(a.proto ?? "").toUpperCase()}) and is now waiting for connections from other computers.${svc ? ` This door is normally used for ${svc.name.toLowerCase()}.` : ""}`;
     problem = svc?.risk === "low"

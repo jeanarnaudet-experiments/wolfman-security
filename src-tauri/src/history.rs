@@ -4,7 +4,7 @@
 //! address and port are merged into one entry while they keep coming back within MERGE, so a
 //! browser loading a page is one line, not a hundred. One file per day, kept KEEP_DAYS days.
 
-use crate::{names, scan, scope};
+use crate::{geo, names, scan, scope};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,12 @@ pub struct Entry {
     pub scope: String,
     /// The other side's port for "out", this computer's door for "in".
     pub port: u16,
+    /// Country the address is registered in ("DE"), for internet addresses.
+    #[serde(default)]
+    pub country: Option<String>,
+    /// The public list of known bad servers it is on, if any.
+    #[serde(default)]
+    pub bad: Option<String>,
 }
 
 pub struct History {
@@ -88,7 +94,7 @@ impl History {
     }
 
     /// One look at the computer's connections.
-    pub fn record(&mut self, snap: &scan::Snapshot, now: u64, resolver: &names::Resolver) {
+    pub fn record(&mut self, snap: &scan::Snapshot, now: u64, resolver: &names::Resolver, geo: &geo::Tables) {
         let today = day_of(now);
         if today != self.day {
             self.save();
@@ -125,6 +131,8 @@ impl History {
                 remote_host: None,
                 scope: sc.into(),
                 port: if incoming { s.local_port } else { s.remote_port },
+                country: None,
+                bad: None,
             };
             let key = merge_key(&e);
             let new_conn = !self.prev_inodes.contains(&s.inode);
@@ -144,6 +152,8 @@ impl History {
                         app_name: names::app_name(s.process.as_deref(), s.exe.as_deref()),
                         user: names::user_name(s.uid),
                         remote_host: resolver.lookup(s.remote_ip),
+                        country: (sc == "internet").then(|| geo.country(s.remote_ip)).flatten(),
+                        bad: (sc == "internet").then(|| geo.bad(s.remote_ip)).flatten().map(str::to_string),
                         ..e
                     };
                     self.entries.push(e);
@@ -240,20 +250,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let r = names::Resolver::new();
+        let g = geo::Tables::default();
         let mut h = History::new(&dir);
         let snap = |s: Vec<scan::Socket>| scan::Snapshot { sockets: s, complete: true, taken_at: 1 };
         let t0 = chrono::Local::now().timestamp_millis() as u64 - 3_600_000;
         let t0 = t0.max(day_start_ms() + 1000);
         // one connection that stays open over three looks: one entry, counted once
         for i in 0..3 {
-            h.record(&snap(vec![sock("firefox", 1, "142.250.74.14", 443)]), t0 + i * 3000, &r);
+            h.record(&snap(vec![sock("firefox", 1, "142.250.74.14", 443)]), t0 + i * 3000, &r, &g);
         }
         // a new connection to the same place shortly after: same entry, counted twice
-        h.record(&snap(vec![sock("firefox", 2, "142.250.74.14", 443)]), t0 + 60_000, &r);
+        h.record(&snap(vec![sock("firefox", 2, "142.250.74.14", 443)]), t0 + 60_000, &r, &g);
         // talk to the home network and to localhost (ignored)
-        h.record(&snap(vec![sock("warpinator", 3, "192.168.1.9", 42000), sock("code", 4, "127.0.0.1", 9000)]), t0 + 61_000, &r);
+        h.record(&snap(vec![sock("warpinator", 3, "192.168.1.9", 42000), sock("code", 4, "127.0.0.1", 9000)]), t0 + 61_000, &r, &g);
         // the same place again after a long pause: a new entry
-        h.record(&snap(vec![sock("firefox", 5, "142.250.74.14", 443)]), t0 + 61_000 + MERGE_MS + 1, &r);
+        h.record(&snap(vec![sock("firefox", 5, "142.250.74.14", 443)]), t0 + 61_000 + MERGE_MS + 1, &r, &g);
         let today = day_of(t0);
         let v = h.day(&today);
         assert_eq!(v.len(), 3, "{v:#?}");
@@ -288,9 +299,10 @@ mod machine {
         let dir = std::env::temp_dir().join(format!("ws-hist-real-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let r = names::Resolver::new();
+        let g = geo::Tables::default();
         let mut h = History::new(&dir);
         for _ in 0..3 {
-            h.record(&scan::snapshot(), scan::now_ms(), &r);
+            h.record(&scan::snapshot(), scan::now_ms(), &r, &g);
             std::thread::sleep(std::time::Duration::from_millis(1500));
         }
         for e in h.day(&day_of(scan::now_ms())) {

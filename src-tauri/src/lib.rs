@@ -1,6 +1,7 @@
 pub mod blocklist;
 pub mod elevated;
 pub mod fixes;
+pub mod geo;
 pub mod history;
 pub mod monitor;
 pub mod names;
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Listener, Manager, State, WindowEvent};
 
 struct AppState {
     resolver: Arc<names::Resolver>,
@@ -22,6 +23,9 @@ struct AppState {
     monitor: monitor::Monitor,
     prefs_path: PathBuf,
     prefs: monitor::Prefs,
+    geo: geo::Geo,
+    /// What the window last said needs attention: (0 fine, 1 worth a look, 2 needs attention; why).
+    tray_ui: Arc<Mutex<(u8, String)>>,
 }
 
 /// Where another computer is, seen from here.
@@ -69,6 +73,9 @@ struct SockView {
     local_scope: &'static str,
     remote_scope: &'static str,
     remote_host: Option<String>,
+    /// Country the address is registered in ("DE"), and the bad-server list it's on, if any.
+    remote_country: Option<String>,
+    remote_bad: Option<&'static str>,
     uid: u32,
     user: String,
     pid: Option<u32>,
@@ -100,6 +107,7 @@ async fn network_snapshot(state: State<'_, AppState>, lookup_names: bool) -> Res
     let mut app_names: HashMap<(Option<String>, Option<String>), Option<String>> = HashMap::new();
     let me = names::my_uid();
     let complete = snap.complete;
+    let geo = state.geo.tables.read().unwrap();
     let sockets = snap
         .sockets
         .into_iter()
@@ -123,10 +131,13 @@ async fn network_snapshot(state: State<'_, AppState>, lookup_names: bool) -> Res
                 .entry((s.process.clone(), s.exe.clone()))
                 .or_insert_with(|| names::app_name(s.process.as_deref(), s.exe.as_deref()))
                 .clone();
+            let public = remote_scope == "internet";
             SockView {
                 local_scope,
                 remote_scope,
                 remote_host,
+                remote_country: if public { geo.country(s.remote_ip) } else { None },
+                remote_bad: if public { geo.bad(s.remote_ip) } else { None },
                 user: names::user_name(s.uid),
                 app_name,
                 local_ip: s.local_ip.to_string(),
@@ -232,6 +243,19 @@ fn usage(state: State<'_, AppState>, days: u32) -> monitor::UsageView {
 }
 
 #[tauri::command]
+fn lists_status(state: State<'_, AppState>) -> geo::Status {
+    state.geo.status()
+}
+
+/// Downloads all lists now (from Settings).
+#[tauri::command]
+async fn lists_update(state: State<'_, AppState>) -> Result<geo::Status, String> {
+    let g = state.geo.clone();
+    tauri::async_runtime::spawn_blocking(move || g.update(true)).await.map_err(|e| e.to_string())?;
+    Ok(state.geo.status())
+}
+
+#[tauri::command]
 fn history(state: State<'_, AppState>, day: String) -> Vec<history::Entry> {
     state.monitor.history(&day)
 }
@@ -262,13 +286,49 @@ fn alerts(state: State<'_, AppState>) -> Vec<monitor::Alert> {
 }
 
 #[tauri::command]
-fn alerts_mark_seen(state: State<'_, AppState>, ids: Option<Vec<u64>>) {
+fn alerts_mark_seen(app: AppHandle, state: State<'_, AppState>, ids: Option<Vec<u64>>) {
     state.monitor.mark_seen(ids);
+    refresh_tray(&app);
 }
 
 #[tauri::command]
-fn alerts_clear(state: State<'_, AppState>) {
+fn alerts_clear(app: AppHandle, state: State<'_, AppState>) {
     state.monitor.clear_alerts();
+    refresh_tray(&app);
+}
+
+/// The window tells how things look (Checkup, connections, doors), so the panel icon can show it
+/// while the window is closed. level: 0 fine, 1 worth a look, 2 needs attention.
+#[tauri::command]
+fn set_tray_status(app: AppHandle, state: State<'_, AppState>, level: u8, reason: String) {
+    *state.tray_ui.lock().unwrap() = (level.min(2), reason.chars().take(200).collect());
+    refresh_tray(&app);
+}
+
+/// Colors the panel shield: green when all is fine, amber when something is worth a look, red when
+/// something needs attention (from the window's view and from unseen alerts).
+fn refresh_tray(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let (ui_level, ui_reason) = state.tray_ui.lock().unwrap().clone();
+    let alert_level = state.monitor.unseen_level();
+    let level = ui_level.max(alert_level);
+    let reason = match (alert_level, ui_level) {
+        (2, _) => "A program connected to a known bad server".to_string(),
+        (_, l) if l == level && !ui_reason.is_empty() => ui_reason,
+        (1, _) => "A new door opened to other computers".to_string(),
+        _ => "All good".to_string(),
+    };
+    let png: &[u8] = match level {
+        2 => include_bytes!("../icons/tray-bad.png"),
+        1 => include_bytes!("../icons/tray-warn.png"),
+        _ => include_bytes!("../icons/tray-ok.png"),
+    };
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Ok(img) = tauri::image::Image::from_bytes(png) {
+            let _ = tray.set_icon(Some(img));
+        }
+        let _ = tray.set_tooltip(Some(format!("Wolfman Security: {reason}")));
+    }
 }
 
 fn autostart_file() -> Option<PathBuf> {
@@ -333,10 +393,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_main(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
+    tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-ok.png"))?);
     tray.build(app)?;
+    let handle = app.clone();
+    app.listen("alerts-changed", move |_| refresh_tray(&handle));
     Ok(())
 }
 
@@ -360,12 +420,16 @@ pub fn run() {
             let prefs = Arc::new(Mutex::new(prefs));
             let resolver = Arc::new(names::Resolver::new());
             let elevated = elevated::Elevated::default();
+            let geo = geo::Geo::new(&data);
+            let p = prefs.clone();
+            geo.start(move || monitor::pref_on(&p, "online_lists", true));
             let monitor = monitor::Monitor::new(&data);
-            monitor.start(app.handle().clone(), elevated.clone(), prefs.clone(), resolver.clone());
-            app.manage(AppState { resolver, elevated, monitor, prefs_path, prefs });
+            monitor.start(app.handle().clone(), elevated.clone(), prefs.clone(), resolver.clone(), geo.clone());
+            app.manage(AppState { resolver, elevated, monitor, prefs_path, prefs, geo, tray_ui: Arc::new(Mutex::new((0, String::new()))) });
             if let Err(e) = setup_tray(app.handle()) {
                 eprintln!("no panel icon: {e}");
             }
+            refresh_tray(app.handle());
             // started at login: stay in the panel until asked
             if !std::env::args().any(|a| a == "--background") {
                 show_main(app.handle());
@@ -411,6 +475,9 @@ pub fn run() {
             set_pref,
             usage,
             history,
+            lists_status,
+            set_tray_status,
+            lists_update,
             history_days,
             history_clear,
             trusted,

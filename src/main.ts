@@ -6,10 +6,12 @@ import "./styles.css";
 
 import { initAccent } from "./accent";
 import { alertDetail, alertLevel, alertLine, alertProgram, alertTitle } from "./alerts";
-import { api, dayKey, type Alert, type BlockView, type Facts, type HistoryEntry, type NetView, type TrustedProgram, type UsageView } from "./api";
+import { api, dayKey, type Alert, type BlockView, type Facts, type HistoryEntry, type ListsStatus, type NetView, type TrustedProgram, type UsageView } from "./api";
 import { buildChecks, type Check } from "./checks";
 import { blockAction, doorActions, trustAction, unblockAction, type Action } from "./fixes";
 import { byHour, dayLabel, historyItem, timeRange, type HistoryItem } from "./history";
+import { countryName, flag, listMeaning, listName } from "./countries";
+import { byCountry, withoutCountry, worldMap, type CountryUsage } from "./world";
 import { confirmDialog, esc, infoDialog, toast } from "./dialogs";
 import { icons } from "./icons";
 import { LEVEL_RANK, connections, doors, programInfo, setTrustedIds, worst, type Conn, type Door, type Level, type ProgramInfo } from "./knowledge";
@@ -17,14 +19,14 @@ import { loadPrefs, openSettings } from "./settings";
 import { currentTheme, initTheme, toggleTheme } from "./theme";
 import { aggregate, barChart, formatBytes, rangeOf, sizeHint, usageRemark, type ProgUsage, type Range } from "./usage";
 
-type Screen = "connections" | "history" | "doors" | "usage" | "alerts" | "checkup";
+type Screen = "connections" | "history" | "world" | "doors" | "usage" | "alerts" | "checkup";
 /** Sidebar order; Ctrl+1… follow it. */
-const SCREENS: Screen[] = ["connections", "history", "doors", "usage", "alerts", "checkup"];
+const SCREENS: Screen[] = ["connections", "history", "world", "doors", "usage", "alerts", "checkup"];
 
 const prefs = loadPrefs();
 const state = {
   screen: "connections" as Screen,
-  selected: { connections: null, history: null, doors: null, usage: null, alerts: null, checkup: null } as Record<Screen, string | null>,
+  selected: { connections: null, history: null, world: null, doors: null, usage: null, alerts: null, checkup: null } as Record<Screen, string | null>,
   filter: "",
   paused: false,
   showLocal: false,
@@ -42,6 +44,7 @@ const state = {
   historyDay: dayKey(new Date()),
   history: null as HistoryEntry[] | null,
   historyDays: [] as string[],
+  lists: null as ListsStatus | null,
   /** A fix is running (waiting for the password or the change): its buttons are disabled. */
   busy: false,
 };
@@ -69,6 +72,7 @@ app.innerHTML = `
       <ul class="folder-list" id="nav">
         <li class="folder-row" data-screen="connections"><span class="f-icon">${icons.connections}</span><span class="f-name">Connections</span><span class="f-dot" id="dot-connections"></span><span class="f-count" id="count-connections"></span></li>
         <li class="folder-row" data-screen="history"><span class="f-icon">${icons.clock}</span><span class="f-name">History</span><span class="f-dot" id="dot-history"></span><span class="f-count" id="count-history"></span></li>
+        <li class="folder-row" data-screen="world"><span class="f-icon">${icons.pin}</span><span class="f-name">World</span><span class="f-dot" id="dot-world"></span><span class="f-count" id="count-world"></span></li>
         <li class="folder-row" data-screen="doors"><span class="f-icon">${icons.doors}</span><span class="f-name">Open Doors</span><span class="f-dot" id="dot-doors"></span><span class="f-count" id="count-doors"></span></li>
         <li class="folder-row" data-screen="usage"><span class="f-icon">${icons.usage}</span><span class="f-name">Data Usage</span><span class="f-dot" id="dot-usage"></span><span class="f-count" id="count-usage"></span></li>
         <li class="folder-row" data-screen="alerts"><span class="f-icon">${icons.bell}</span><span class="f-name">Alerts</span><span class="f-dot" id="dot-alerts"></span><span class="f-count" id="count-alerts"></span></li>
@@ -232,6 +236,10 @@ function historyItems(): HistoryItem[] {
   return (state.history ?? []).map(historyItem);
 }
 
+function countriesOfDay(): CountryUsage[] {
+  return byCountry(state.history ?? []);
+}
+
 async function loadHistory() {
   try {
     const [entries, days] = await Promise.all([api.history(state.historyDay), api.historyDays()]);
@@ -273,6 +281,31 @@ function renderSidebar() {
   $("dot-alerts").innerHTML = un.length ? dot(worst(un.map(alertLevel)) === "bad" ? "bad" : "info") : "";
   $("btn-theme").innerHTML = currentTheme() === "dark" ? icons.sun : icons.moon;
   renderAdminCard();
+  sendTrayStatus(cs, groups);
+}
+
+let lastTray = "";
+
+/** Tells the panel shield how things look, so it shows it while the window is closed. */
+function sendTrayStatus(checks: Check[], groups: AppGroup[]) {
+  if (!state.net) return;
+  const bad = groups.filter((g) => g.level === "bad").map((g) => g.program.name);
+  const issues = checks.filter((c) => LEVEL_RANK[c.level] >= 2);
+  const doorsBad = currentDoors().filter((d) => d.reach === "network" && !d.temporary && d.level === "bad");
+  let level = 0;
+  let reason = "All good";
+  if (issues.length || doorsBad.length) {
+    level = issues.some((c) => c.level === "bad") || doorsBad.length ? 2 : 1;
+    reason = issues.length ? `${plural(issues.length, "thing needs", "things need")} a look in the Checkup` : "A risky door is open to other computers";
+  }
+  if (bad.length) {
+    level = 2;
+    reason = `${bad[0]} needs attention (see Connections)`;
+  }
+  const key = `${level}|${reason}`;
+  if (key === lastTray) return;
+  lastTray = key;
+  void api.setTrayStatus(level, reason);
 }
 
 function renderAdminCard() {
@@ -308,7 +341,7 @@ function renderAdminCard() {
 // Toolbar
 
 function renderToolbar() {
-  const names: Record<Screen, string> = { connections: "Connections", history: "History", doors: "Open Doors", usage: "Data Usage", alerts: "Alerts", checkup: "Checkup" };
+  const names: Record<Screen, string> = { connections: "Connections", history: "History", world: "World", doors: "Open Doors", usage: "Data Usage", alerts: "Alerts", checkup: "Checkup" };
   $("tb-name").textContent = names[state.screen];
   let count = "";
   let tools = "";
@@ -320,9 +353,14 @@ function renderToolbar() {
     tools = `<div class="seg" id="tb-range">${(["today", "week", "month"] as Range[])
       .map((r) => `<button class="seg-btn${r === state.range ? " on" : ""}" data-range="${r}">${{ today: "Today", week: "7 Days", month: "30 Days" }[r]}</button>`)
       .join("")}</div>`;
-  } else if (state.screen === "history") {
+  } else if (state.screen === "history" || state.screen === "world") {
     const items = historyItems();
-    count = state.history ? `${dayLabel(state.historyDay, ...todayAndYesterday())}: ${plural(items.length, "entry", "entries")}` : "";
+    const cs = state.screen === "world" ? countriesOfDay() : [];
+    count = !state.history
+      ? ""
+      : state.screen === "world"
+        ? `${dayLabel(state.historyDay, ...todayAndYesterday())}: ${plural(cs.length, "country", "countries")}`
+        : `${dayLabel(state.historyDay, ...todayAndYesterday())}: ${plural(items.length, "entry", "entries")}`;
     const days = [...new Set([dayKey(new Date()), ...state.historyDays])].sort().reverse();
     tools = `<select class="tb-select" id="tb-day" title="Choose a day">${days
       .map((d) => `<option value="${d}"${d === state.historyDay ? " selected" : ""}>${esc(dayLabel(d, ...todayAndYesterday()))}</option>`)
@@ -407,6 +445,21 @@ function renderList() {
         state.history === null ? "Loading…" : state.filter ? "Nothing matches the filter." : "Nothing was recorded on this day. History is kept while Wolfman Security runs (also with its window closed)."
       }</div>`;
     foot = "Repeated connections from a program to the same place are shown as one line. Kept for 30 days, only on this computer.";
+  } else if (state.screen === "world") {
+    const cs = countriesOfDay().filter((c) => matches(c.name, c.cc, ...c.programs));
+    if (cs.length) html += header("Where this computer connected");
+    for (const c of cs) {
+      const sel = state.selected.world === c.cc;
+      html += `<div class="note-item${sel ? " selected" : ""}" data-key="${c.cc}">
+        <div class="ni-title">${c.bad ? dot("bad") : `<span class="ni-flag">${flag(c.cc)}</span>`}<span>${esc(c.name)}</span></div>
+        <div class="ni-line">${esc(plural(c.connections, "connection", "connections"))} · ${esc(c.programs.slice(0, 3).join(", "))}${c.programs.length > 3 ? "…" : ""}</div></div>`;
+    }
+    if (!html)
+      html = `<div class="list-empty">${
+        state.history === null ? "Loading…" : state.filter ? "Nothing matches the filter." : !state.lists?.countries_updated ? "The country list hasn't been downloaded yet. See Settings → Countries and Bad Servers." : "No internet connections were recorded on this day."
+      }</div>`;
+    const missing = state.history ? withoutCountry(state.history) : 0;
+    foot = `Countries are where an address is registered, which is usually, but not always, where the server stands.${missing ? ` ${plural(missing, "line", "lines")} without a known country ${missing === 1 ? "isn't" : "aren't"} shown.` : ""}`;
   } else if (state.screen === "alerts") {
     const as = state.alerts.filter((a) => matches(alertTitle(a), a.exe, a.process));
     const parts: [Alert[], string][] = [[as.filter((a) => !a.seen), "New"], [as.filter((a) => a.seen), "Earlier"]];
@@ -533,6 +586,7 @@ function renderConnDetail(g: AppGroup): string {
     const advice = connAdvice(c);
     const meta = [
       c.scope === "internet" || c.scope === "lan" ? esc(c.remote_ip) : null,
+      c.country ? `${flag(c.country)} ${esc(countryName(c.country))}` : null,
       `port ${c.dir === "in" ? c.local_port : c.remote_port}`,
       c.proto.toUpperCase(),
       t.live ? `open for ${duration(Date.now() - t.first)}` : `ended ${ago(t.last)}`,
@@ -592,6 +646,25 @@ function renderDoorDetail(d: Door): string {
     <div class="dt-help"><b>What's a door (port)?</b> Programs that want other programs to contact them open a numbered door, called a port, and wait there. A door that only this computer can use is harmless. A door other computers can reach is only as safe as the program behind it.</div>`;
 }
 
+function renderWorldDetail(cs: CountryUsage[], c: CountryUsage | null): string {
+  const map = `<div class="wm-box">${worldMap(cs, c?.cc ?? null)}</div>`;
+  if (!c) return `${map}<div class="dt-muted">${cs.length ? "Choose a country on the left, or on the map." : "Nothing to show for this day."}</div>`;
+  const rows = c.items
+    .slice(0, 60)
+    .map(
+      (it) => `<div class="cn-card lv-${it.level}"><span class="cn-dir">${it.entry.dir === "in" ? icons.in : icons.out}</span>
+        <div class="cn-body"><div class="cn-text">${esc(it.sentence)}</div><div class="cn-meta">${esc(timeRange(it.entry))} · ${esc(it.entry.remote_ip)} · port ${it.entry.port}</div></div></div>`,
+    )
+    .join("");
+  return `${map}
+    <div class="dt-head"><h1>${flag(c.cc)} ${esc(c.name)}</h1>${c.bad ? pill("bad", "Known bad server") : ""}</div>
+    <p class="lead">${esc(`${plural(c.connections, "connection", "connections")} from ${plural(c.programs.length, "program", "programs")}: ${c.programs.join(", ")}.`)}</p>
+    ${c.bad ? `<div class="cn-card lv-bad"><div class="cn-body"><div class="cn-text">${esc(`${plural(c.bad, "line goes", "lines go")} to an address on a public list of known bad servers. Open it below, or on the History screen, to see what to do.`)}</div></div></div>` : ""}
+    <h3>What connected here</h3>${rows}
+    ${c.items.length > 60 ? `<div class="dt-muted small">…and ${c.items.length - 60} more on the History screen.</div>` : ""}
+    <div class="dt-help"><b>Is a foreign country a problem?</b> Not by itself. Big companies run servers all over the world, and websites often use delivery networks registered in another country. It's worth a look when a program you don't know talks to a country you wouldn't expect, especially often or at night.</div>`;
+}
+
 function renderHistoryDetail(it: HistoryItem): string {
   const e = it.entry;
   const mins = Math.round((e.last - e.first) / 60_000);
@@ -600,12 +673,16 @@ function renderHistoryDetail(it: HistoryItem): string {
     `<div class="kv"><span>When</span><b>${esc(when)}</b></div>`,
     `<div class="kv"><span>${e.dir === "in" ? "From" : "To"}</span><b>${esc(e.remote_host ? `${e.remote_host} (${e.remote_ip})` : e.remote_ip)}</b></div>`,
     `<div class="kv"><span>${e.dir === "in" ? "Door" : "Port"}</span><b>${e.port} (${e.proto.toUpperCase()})</b></div>`,
+    e.country ? `<div class="kv"><span>Country</span><b>${flag(e.country)} ${esc(countryName(e.country))}</b></div>` : "",
+    e.bad ? `<div class="kv"><span>Listed by</span><b>${esc(listName(e.bad))}</b></div>` : "",
     `<div class="kv"><span>Connections</span><b>${e.count}</b></div>`,
     e.exe ? `<div class="kv"><span>Program file</span><code>${esc(e.exe)}</code></div>` : "",
     `<div class="kv"><span>Runs as</span><b>${esc(e.user === state.net?.my_user ? `you (${e.user})` : e.user)}</b></div>`,
   ].join("");
   let advice = "";
-  if (e.dir === "in")
+  if (e.bad)
+    advice = `This address is on ${listName(e.bad)}, a public list of ${listMeaning(e.bad).toLowerCase()}. If ${it.program.name} keeps connecting to it and isn't a web browser, or you don't know it, block it on the Connections screen, install your updates, and ask someone you trust to look at the computer.`;
+  else if (e.dir === "in")
     advice =
       e.scope === "internet"
         ? "Someone outside your home connected to this computer. If you didn't set this up yourself, check Open Doors and switch on the firewall (see Checkup)."
@@ -662,6 +739,10 @@ function renderDetail() {
   if (state.screen === "usage") {
     const p = usagePrograms().find((x) => x.key === state.selected.usage);
     html = p ? renderUsageDetail(p) : emptyDetail(state.usage ? "Choose a program on the left to see how much it sends and receives." : "Loading…");
+  } else if (state.screen === "world") {
+    const cs = countriesOfDay();
+    const c = cs.find((x) => x.cc === state.selected.world) ?? null;
+    html = renderWorldDetail(cs, c);
   } else if (state.screen === "history") {
     const it = historyItems().find((x) => x.key === state.selected.history);
     html = it ? renderHistoryDetail(it) : emptyDetail(state.history?.length ? "Choose a line on the left to see what happened." : "Nothing to show.");
@@ -737,7 +818,7 @@ async function poll() {
       // updates installed, firewall or settings changed elsewhere: check again by itself
       if (factsStamp !== null && stamp !== factsStamp && state.facts) void loadFacts();
       factsStamp = stamp;
-      if (state.screen === "history" && state.historyDay === dayKey(new Date())) void loadHistory();
+      if ((state.screen === "history" || state.screen === "world") && state.historyDay === dayKey(new Date())) void loadHistory();
       state.net = net;
       state.blocked = blocked;
       state.usage = usage;
@@ -849,7 +930,7 @@ function unblockProgram(exe: string, name: string) {
 function goTo(screen: Screen) {
   state.screen = screen;
   if (screen === "checkup" && !state.facts) void loadFacts();
-  if (screen === "history") void loadHistory();
+  if (screen === "history" || screen === "world") void loadHistory();
   render();
 }
 
@@ -947,6 +1028,12 @@ $("admin-card").addEventListener("click", async (e) => {
 });
 
 detailEl.addEventListener("click", async (e) => {
+  const land = (e.target as Element).closest<SVGElement>("[data-cc]");
+  if (land) {
+    state.selected.world = land.dataset.cc!;
+    render();
+    return;
+  }
   const b = (e.target as HTMLElement).closest<HTMLElement>("button");
   if (!b) return;
   if (b.dataset.copy) {
@@ -973,7 +1060,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     filterEl.focus();
     filterEl.select();
-  } else if ((e.ctrlKey || e.metaKey) && /^[1-6]$/.test(e.key)) {
+  } else if ((e.ctrlKey || e.metaKey) && /^[1-7]$/.test(e.key)) {
     e.preventDefault();
     goTo(SCREENS[Number(e.key) - 1]);
   }
@@ -996,5 +1083,6 @@ initTheme(() => render());
 void initAccent({ get: () => api.getPref("accent"), set: (v) => api.setPref("accent", v) });
 render();
 void loadTrusted().then(() => poll());
+void api.listsStatus().then((s) => (state.lists = s));
 void loadFacts();
 requestAnimationFrame(() => document.body.classList.add("ready"));

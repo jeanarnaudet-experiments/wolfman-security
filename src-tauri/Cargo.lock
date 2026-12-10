@@ -4632,6 +4632,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dns-lookup",
+ "flate2",
  "gtk",
  "libc",
  "serde",
